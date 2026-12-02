@@ -17,7 +17,8 @@ import {
 } from "../components/ui"
 import { CaptionsPanel } from "../components/CaptionsPanel"
 import { MetadataPanel } from "../components/MetadataPanel"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
+import { ExportFormat, useBrandKits, type FormatValue } from "../components/ExportFormat"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, type Resolution, formatBytes, exportLabel } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -46,6 +47,10 @@ export const ClipEditor = () => {
   const [normalize, setNormalize] = useState(true)
   const [tightStats, setTightStats] = useState<TightenStats | null>(null)
   const [quality, setQuality] = useState<Quality>("medium")
+  const [resolution, setResolution] = useState<Resolution>("1080")
+  const [fps, setFps] = useState<30 | 60>(30)
+  const [brandKitId, setBrandKitId] = useState("")
+  const { kits } = useBrandKits()
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -71,6 +76,9 @@ export const ClipEditor = () => {
         setReframe(s.reframe_mode ?? "auto")
         setTighten({ remove_pauses: s.remove_pauses, max_pause: s.max_pause, remove_fillers: s.remove_fillers })
         setNormalize(s.normalize_audio)
+        setResolution(s.export_resolution ?? "1080")
+        setFps(s.export_fps === 60 ? 60 : 30)
+        setBrandKitId(s.brand_kit_id ?? "")
         if (last.status !== "not_started") setExp(last)
         setFiles(await api.listExports(clipId))
       } catch (e) {
@@ -143,6 +151,9 @@ export const ClipEditor = () => {
           reframe,
           tighten,
           normalize_audio: normalize,
+          resolution,
+          fps,
+          brand_kit_id: brandKitId,
         }),
       )
     } catch (e) {
@@ -458,6 +469,19 @@ export const ClipEditor = () => {
                 <option value="medium">Medium</option>
                 <option value="high">High</option>
               </select>
+              <div className="mt-5 pt-4 border-t border-slate-700">
+                <ExportFormat
+                  value={{ aspect, resolution, fps, brandKitId }}
+                  onChange={(v: FormatValue) => {
+                    setAspect(v.aspect)
+                    setResolution(v.resolution)
+                    setFps(v.fps)
+                    setBrandKitId(v.brandKitId)
+                  }}
+                  kits={kits}
+                  durations={[end - start]}
+                />
+              </div>
             </CardContent>
           </Card>
 
@@ -495,7 +519,7 @@ export const ClipEditor = () => {
                     <div key={f.export_id} className="flex items-center gap-3">
                       <CheckCircle2 className={"w-4 h-4 shrink-0 " + (f.file_exists ? "text-emerald-400" : "text-slate-600")} />
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm text-slate-200">{f.aspect_ratio ?? "MP4"}</p>
+                        <p className="text-sm text-slate-200">{exportLabel(f)}</p>
                         <p className="text-[11px] text-slate-500 break-all" title={f.export_path ?? ""}>
                           {f.file_exists ? `${f.file_name} · ${formatBytes(f.file_size ?? 0)}` : "File was moved or deleted"}
                         </p>

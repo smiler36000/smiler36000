@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react"
 import { Save, AlertCircle, CheckCircle2 } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Toggle, SkeletonText } from "../components/ui"
-import { api, errorMessage, type AspectRatio, type Quality, type Settings as SettingsT } from "../api"
+import { api, errorMessage, type AspectRatio, type Quality, type Resolution, type Settings as SettingsT } from "../api"
+import { BrandKitPanel } from "../components/BrandKitPanel"
 
 const MODELS: { id: SettingsT["whisper_model"]; text: string }[] = [
   { id: "tiny", text: "Fastest, ~75 MB, lowest RAM" },
@@ -44,7 +45,8 @@ export const Settings = () => {
     setSaving(true)
     setError(null)
     try {
-      const { info: _info, caption_styles: _styles, ...changes } = s
+      // brand_kit_id is set by the Brand kits panel itself
+      const { info: _info, caption_styles: _styles, brand_kit_id: _kit, ...changes } = s
       setS(await api.saveSettings(changes))
       setSaved(true)
     } catch (err) {
@@ -152,6 +154,40 @@ export const Settings = () => {
             </div>
             <div className="mt-5">
               <Toggle label="Burn in captions" description="Word-timed captions from the transcript" checked={s.burn_subtitles} onChange={(v) => set("burn_subtitles", v)} />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Export Format</CardTitle>
+            <CardDescription>Defaults for exports; each export can change them</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Resolution</label>
+                <select
+                  value={s.export_resolution}
+                  onChange={(e) => set("export_resolution", e.target.value as Resolution)}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  <option value="1080">1080p (Full HD)</option>
+                  <option value="720">720p (smaller, faster)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Frame rate</label>
+                <select
+                  value={s.export_fps}
+                  onChange={(e) => set("export_fps", parseInt(e.target.value) === 60 ? 60 : 30)}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  <option value={30}>30 fps</option>
+                  <option value={60}>60 fps when the video has it</option>
+                </select>
+                <p className="text-[11px] text-slate-500 mt-1">60 fps is only used for 50/60 fps videos; others export at 30 fps.</p>
+              </div>
             </div>
           </CardContent>
         </Card>
@@ -271,6 +307,10 @@ export const Settings = () => {
           )}
         </div>
       </form>
+
+      <div className="mt-8">
+        <BrandKitPanel />
+      </div>
     </div>
   )
 }

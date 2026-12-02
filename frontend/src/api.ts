@@ -271,8 +271,62 @@ export interface Settings {
   max_pause: number
   remove_fillers: boolean
   normalize_audio: boolean
+  export_resolution: Resolution
+  export_fps: 30 | 60
+  brand_kit_id: string | null
   caption_styles?: Record<CaptionStyle, string>
   info?: Record<string, string>
+}
+
+export type Resolution = "1080" | "720"
+export type LogoPosition = "top-left" | "top-right" | "bottom-left" | "bottom-right"
+
+export interface BrandBumper {
+  file: string
+  duration: number
+  has_audio: boolean
+  width: number
+  height: number
+}
+
+export interface BrandKit {
+  id: string
+  name: string
+  logo: { file: string; width: number; height: number } | null
+  logo_position: LogoPosition
+  logo_size: number
+  logo_opacity: number
+  logo_margin: number
+  use_caption_colors: boolean
+  text_color: string
+  accent_color: string
+  intro: BrandBumper | null
+  outro: BrandBumper | null
+}
+
+export interface BrandKits {
+  kits: BrandKit[]
+  default_kit_id: string | null
+  max_bumper_seconds: number
+}
+
+/** Options shared by single and batch exports. */
+export interface ExportOptions {
+  aspect_ratio?: AspectRatio
+  burn_subtitles?: boolean
+  video_quality?: Quality
+  captions?: Partial<CaptionOptions>
+  reframe?: ReframeMode
+  tighten?: TightenOptions
+  normalize_audio?: boolean
+  resolution?: Resolution
+  fps?: 30 | 60
+  /** "" = no branding for this export; omitted = the default kit */
+  brand_kit_id?: string
+}
+
+export interface BatchExportItem extends ExportStatus {
+  clip_title: string | null
 }
 
 export interface UploadResult {
@@ -413,19 +467,30 @@ export const api = {
     request<ReframeInfo>(`/api/clips/${clipId}/reframe?aspect=${encodeURIComponent(aspect)}&mode=${mode}`),
   captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => `/api/clips/${clipId}/captions.${fmt}`,
 
-  startExport: (
-    clipId: number,
-    opts: {
-      aspect_ratio?: AspectRatio
-      burn_subtitles?: boolean
-      video_quality?: Quality
-      captions?: Partial<CaptionOptions>
-      reframe?: ReframeMode
-      tighten?: TightenOptions
-      normalize_audio?: boolean
-    } = {},
-  ) =>
+  startExport: (clipId: number, opts: ExportOptions = {}) =>
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
+  /** Queue every approved clip of a project (or the given clips) with one set of options. */
+  batchExport: (projectId: number, opts: ExportOptions, clipIds?: number[]) =>
+    request<{ queued: BatchExportItem[]; skipped: { clip_id: number; clip_title: string | null; reason: string }[] }>(
+      "/api/exports/batch",
+      json("POST", { ...opts, project_id: projectId, clip_ids: clipIds }),
+    ),
+  batchStatus: (ids: number[]) => request<BatchExportItem[]>(`/api/exports/batch-status?ids=${ids.join(",")}`),
+  batchCancel: (ids: number[]) => request<{ cancelled: number[] }>("/api/exports/batch-cancel", json("POST", { ids })),
+
+  // Brand kits (stored on D: in ClipPilotData/brand)
+  brandKits: () => request<BrandKits>("/api/brand"),
+  createBrandKit: (name: string) => request<BrandKit>("/api/brand", json("POST", { name })),
+  updateBrandKit: (id: string, changes: Partial<BrandKit>) => request<BrandKit>(`/api/brand/${id}`, json("PUT", changes)),
+  deleteBrandKit: (id: string) => request<{ deleted: string }>(`/api/brand/${id}`, { method: "DELETE" }),
+  uploadBrandFile: (id: string, slot: "logo" | "intro" | "outro", file: File) => {
+    const form = new FormData()
+    form.append("file", file)
+    return request<BrandKit>(`/api/brand/${id}/${slot}`, { method: "POST", body: form })
+  },
+  removeBrandFile: (id: string, slot: "logo" | "intro" | "outro") =>
+    request<BrandKit>(`/api/brand/${id}/${slot}`, { method: "DELETE" }),
+  brandLogoUrl: (kit: BrandKit) => `/api/brand/${kit.id}/logo.png?v=${encodeURIComponent(kit.logo?.file ?? "")}`,
   exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
   latestExport: (clipId: number) => request<ExportStatus>(`/api/exports/${clipId}`),
   /** Every finished export file (all formats), newest first. */
@@ -468,6 +533,14 @@ export function poll<T>(fn: () => Promise<T>, onValue: (v: T) => void, done: (v:
     stopped = true
     clearTimeout(timer)
   }
+}
+
+/** "9:16", "9:16 · 720p", "16:9 · 60 fps" … from the export's file name. */
+export const exportLabel = (f: ExportFile) => {
+  const parts = [f.aspect_ratio ?? "MP4"]
+  if (/_720p(_60fps)?\.mp4$/i.test(f.file_name)) parts.push("720p")
+  if (/_60fps\.mp4$/i.test(f.file_name)) parts.push("60 fps")
+  return parts.join(" · ")
 }
 
 export const formatTime = (seconds: number | null | undefined) => {
