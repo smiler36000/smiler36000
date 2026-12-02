@@ -7,6 +7,7 @@ import {
   Settings as SettingsIcon,
   Sun,
   Sparkles,
+  History as HistoryIcon,
 } from "lucide-react"
 import { Button } from "./ui"
 
@@ -70,6 +71,7 @@ export const SidebarNav = () => {
     { id: "upload", label: "Upload Video", icon: <Upload className="w-5 h-5" />, path: "/upload" },
     { id: "clip-finder", label: "AI Clip Finder", icon: <Sparkles className="w-5 h-5" />, path: "/clip-finder" },
     { id: "export", label: "Exports", icon: <Download className="w-5 h-5" />, path: "/export" },
+    { id: "history", label: "History", icon: <HistoryIcon className="w-5 h-5" />, path: "/history" },
     { id: "settings", label: "Settings", icon: <SettingsIcon className="w-5 h-5" />, path: "/settings" },
   ]
 

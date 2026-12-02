@@ -61,12 +61,16 @@ async def upload_video(
             raise HTTPException(status_code=404, detail="Project not found")
 
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    storage_path = str(UPLOADS_DIR / f"{uuid.uuid4().hex}{file_ext}")
+    name = uuid.uuid4().hex
+    storage_path = str(UPLOADS_DIR / f"{name}{file_ext}")
+    # Received as "<id>.part<ext>" and renamed only after FFprobe accepts it,
+    # so an interrupted upload never looks like a finished video.
+    part_path = str(UPLOADS_DIR / f"{name}.part{file_ext}")
 
     # Stream to disk in chunks, enforcing the size limit as we go
     size = 0
     try:
-        with open(storage_path, "wb") as out:
+        with open(part_path, "wb") as out:
             while chunk := await file.read(CHUNK_SIZE):
                 size += len(chunk)
                 if size > MAX_VIDEO_SIZE:
@@ -77,14 +81,15 @@ async def upload_video(
 
         # Verify it is a real, readable video
         try:
-            info = await run_in_threadpool(probe_video, storage_path)
+            info = await run_in_threadpool(probe_video, part_path)
         except FFmpegError as e:
             raise HTTPException(status_code=400, detail=f"Not a readable video file: {e}")
         if not info.get("width"):
             raise HTTPException(status_code=400, detail="The file has no video stream")
+        os.replace(part_path, storage_path)
     except BaseException:
-        if os.path.exists(storage_path):
-            os.remove(storage_path)
+        if os.path.exists(part_path):
+            os.remove(part_path)
         raise
     finally:
         await file.close()

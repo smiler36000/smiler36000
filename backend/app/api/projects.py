@@ -9,6 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.config import THUMBNAILS_DIR
 from app.services.sources.youtube import YouTubeLinkError, fetch_oembed, parse_youtube_url
 
 from app.database import get_db, Project, Video, Clip, Export, Transcript, ProcessingJob
@@ -212,6 +213,7 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
     db.flush()  # clips/exports must be gone before their videos
     for v in db.query(Video).filter(Video.project_id == project_id).all():
         files_to_remove.append(v.storage_path)
+        files_to_remove.append(str(THUMBNAILS_DIR / f"video_{v.id}.jpg"))
         db.delete(v)
     db.flush()  # no ORM relationships are declared, so order deletes explicitly
     db.delete(project)

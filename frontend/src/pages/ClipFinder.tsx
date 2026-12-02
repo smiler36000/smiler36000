@@ -82,31 +82,8 @@ export const ClipFinder = () => {
     )
   }, [jobId, projectId, loadProject])
 
-  const startAnalysis = async (id: number) => {
-    setError(null)
-    try {
-      const j = await api.startProcessing(id)
-      if (id !== projectId) setSearchParams({ project: String(id) })
-      setJob(j)
-    } catch (e) {
-      setError(errorMessage(e))
-    }
-  }
-
-  /** Re-analysis replaces only untouched suggestions; ask before doing it. */
-  const reanalyse = (id: number) => {
-    const replaced = clips.filter((c) => c.status === "pending" && !c.user_edited && !c.export_path).length
-    const kept = clips.length - replaced
-    const msg = [
-      "Re-analyse this video?",
-      "",
-      `• ${replaced} untouched suggestion(s) will be replaced with fresh ones.`,
-      `• ${kept} clip(s) you approved, rejected, edited or exported will be kept, and new suggestions won't overlap them.`,
-      "",
-      "Transcription runs again and takes a few minutes for long videos.",
-    ].join("\n")
-    if (confirm(msg)) startAnalysis(id)
-  }
+  /** Analysis never starts from here: open the "Ready to analyse" screen. */
+  const openConfirm = (id: number) => navigate(`/analyse?project=${id}`)
 
   /** Add, change or remove the project's YouTube source link (reference only). */
   const editSource = async () => {
@@ -249,7 +226,7 @@ export const ClipFinder = () => {
             All projects
           </Button>
           {project && !running && (
-            <Button leftIcon={clips.length ? <RefreshCw className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />} onClick={() => (clips.length ? reanalyse(project.id) : startAnalysis(project.id))}>
+            <Button leftIcon={clips.length ? <RefreshCw className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />} onClick={() => openConfirm(project.id)}>
               {clips.length ? "Re-analyse" : "Find Clips"}
             </Button>
           )}
@@ -310,7 +287,7 @@ export const ClipFinder = () => {
           title="Not analysed yet"
           description="Transcribe this video and find its most interesting moments"
           action={
-            <Button leftIcon={<Sparkles className="w-4 h-4" />} onClick={() => startAnalysis(project.id)}>
+            <Button leftIcon={<Sparkles className="w-4 h-4" />} onClick={() => openConfirm(project.id)}>
               Find Clips
             </Button>
           }

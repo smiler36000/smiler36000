@@ -178,7 +178,7 @@ export const Dashboard = () => {
                             <Trash2 className="w-4 h-4" />
                           </button>
                           <button
-                            onClick={() => navigate(`/clip-finder?project=${project.id}`)}
+                            onClick={() => navigate(job ? `/clip-finder?project=${project.id}` : `/analyse?project=${project.id}`)}
                             className="p-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-400 hover:text-white transition-colors"
                             title="Open in Clip Finder"
                           >

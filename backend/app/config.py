@@ -97,7 +97,10 @@ UPLOADS_DIR = CLIPPILOT_STORAGE / "uploads"
 # AI model cache (Whisper weights downloaded from Hugging Face)
 MODELS_DIR = CLIPPILOT_STORAGE / "models"
 
-_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR]
+# Still images used as preview fallback (videos the browser can't play)
+THUMBNAILS_DIR = CLIPPILOT_STORAGE / "thumbnails"
+
+_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR]
 
 
 def ensure_directories():
@@ -154,6 +157,7 @@ __all__ = [
     "EXPORTS_DIR",
     "UPLOADS_DIR",
     "MODELS_DIR",
+    "THUMBNAILS_DIR",
     "DATABASE_PATH",
     "WHISPER_MODEL_SIZE",
     "WHISPER_COMPUTE_TYPE",

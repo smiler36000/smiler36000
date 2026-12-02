@@ -62,6 +62,21 @@ class FFmpegError(RuntimeError):
     """Raised when an FFmpeg/FFprobe command fails."""
 
 
+def _temp_output(final_path: str) -> str:
+    """A temp file in TEMP_DIR with the same extension as final_path.
+    Outputs are written here and moved into place only when complete, so a
+    crash or a disconnected drive never leaves a half-written file behind
+    under the final name. TEMP_DIR and the exports/uploads folders are on
+    the same drive, so the move is a single atomic rename."""
+    ext = os.path.splitext(final_path)[1] or ".tmp"
+    return str(TEMP_DIR / f"render_{uuid.uuid4().hex}{ext}")
+
+
+def _finish_output(tmp_path: str, final_path: str) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(final_path)), exist_ok=True)
+    os.replace(tmp_path, final_path)
+
+
 def run_ffmpeg(args: list, timeout: int = 3600, cwd: Optional[str] = None) -> None:
     """Run FFmpeg with the given arguments. Raises FFmpegError on failure.
 
@@ -173,14 +188,20 @@ def cut_segment(
     """
     if end_time <= start_time:
         raise ValueError("end_time must be greater than start_time")
-    run_ffmpeg(
-        ["-ss", f"{start_time:.3f}", "-i", video_path,
-         "-t", f"{end_time - start_time:.3f}",
-         "-map", "0:v:0?", "-map", "0:a:0?",
-         "-c", "copy", "-avoid_negative_ts", "make_zero",
-         "-movflags", "+faststart", output_path],
-        timeout=timeout,
-    )
+    tmp = _temp_output(output_path)
+    try:
+        run_ffmpeg(
+            ["-ss", f"{start_time:.3f}", "-i", video_path,
+             "-t", f"{end_time - start_time:.3f}",
+             "-map", "0:v:0?", "-map", "0:a:0?",
+             "-c", "copy", "-avoid_negative_ts", "make_zero",
+             "-movflags", "+faststart", tmp],
+            timeout=timeout,
+        )
+        _finish_output(tmp, output_path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
     return output_path
 
 
@@ -318,6 +339,7 @@ def render_clip(
         vf += f",subtitles={ass_name}"
     vf += ",format=yuv420p" if enc in ("libx264", "mpeg4") else ",format=nv12"
 
+    tmp = _temp_output(output_path)
     args = [
         "-ss", f"{start:.3f}", "-i", os.path.abspath(video_path),
         "-t", f"{end - start:.3f}",
@@ -328,11 +350,14 @@ def render_clip(
         "-r", "30",
         "-c:a", "aac", "-b:a", "128k", "-ac", "2",
         "-movflags", "+faststart",
-        os.path.abspath(output_path),
+        tmp,
     ]
     try:
         run_ffmpeg(args, timeout=timeout, cwd=work_dir)
+        _finish_output(tmp, output_path)
     finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
         if ass_name:
             try:
                 os.remove(os.path.join(work_dir, ass_name))
