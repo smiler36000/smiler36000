@@ -23,6 +23,7 @@ from fastapi.responses import FileResponse, Response
 
 from app.config import TEMP_DIR
 from app.services.captions import caption_options_for, caption_words_for, words_in_clip
+from app.services.reframing import plan as plan_reframe
 from app.services.video.service import ASPECT_SIZES, FFmpegError, render_clip
 from app.services.video.subtitles import CAPTION_STYLES, CaptionOptions, build_ass, caption_cues, to_srt, to_vtt
 
@@ -254,6 +255,7 @@ class CaptionPreviewRequest(BaseModel):
     options: Optional[dict] = None
     aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     seconds: float = 6.0
+    reframe: Optional[Literal["auto", "center", "follow", "split"]] = None
 
 
 @router.post("/{clip_id}/caption-preview")
@@ -274,10 +276,15 @@ async def caption_preview(clip_id: int, body: CaptionPreviewRequest, db: Session
     PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
     out = PREVIEWS_DIR / f"clip_{clip.id}.mp4"
     t0 = time.time()
+    reframe = None
+    if body.reframe and body.reframe != "center":
+        full, _info = await run_in_threadpool(plan_reframe, db, clip, video, body.aspect_ratio, body.reframe)
+        reframe = _shift_reframe(full, start - clip.start_time, end - start)
     try:
         await run_in_threadpool(
             render_clip, video.storage_path, start, end, str(out),
             aspect=body.aspect_ratio, quality="low", ass_text=ass, work_dir=str(TEMP_DIR),
+            reframe=reframe,
         )
     except FFmpegError as e:
         raise HTTPException(status_code=500, detail=f"Preview render failed: {e}")
@@ -292,3 +299,107 @@ def caption_preview_file(clip_id: int):
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No preview rendered yet")
     return FileResponse(path, media_type="video/mp4")
+
+
+# ---------------------------------------------------------------- framing
+
+def _shift_reframe(reframe: Optional[dict], offset: float, duration: float) -> Optional[dict]:
+    """A clip-relative follow path re-based to start `offset` seconds later
+    (used when previewing only part of the clip)."""
+    if not reframe or reframe.get("mode") != "follow":
+        return reframe
+    pts = [(t - offset, x) for t, x in reframe["path"]]
+    before = [p for p in pts if p[0] <= 0]
+    kept = ([(0.0, before[-1][1])] if before else []) + [p for p in pts if 0 < p[0] <= duration]
+    return {**reframe, "path": kept or [(0.0, reframe["path"][0][1])], "duration": duration}
+
+
+@router.get("/{clip_id}/reframe")
+async def reframe_info(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9:16",
+                       mode: Literal["auto", "center", "follow", "split"] = "auto",
+                       db: Session = Depends(get_db)):
+    """Analyse faces/scenes in the clip (cached) and show the planned framing."""
+    clip = _get_clip(db, clip_id)
+    video = db.get(Video, clip.video_id)
+    if not video or not os.path.isfile(video.storage_path):
+        raise HTTPException(status_code=404, detail="Source video missing")
+    t0 = time.time()
+    try:
+        _reframe, info = await run_in_threadpool(plan_reframe, db, clip, video, aspect, mode)
+    except RuntimeError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    info["analysis_seconds"] = round(time.time() - t0, 1)
+    info["sheet_url"] = f"/api/clips/{clip.id}/reframe-sheet.jpg?aspect={aspect}&mode={mode}&v={int(time.time())}"
+    return info
+
+
+@router.get("/{clip_id}/reframe-sheet.jpg")
+async def reframe_sheet(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9:16",
+                        mode: Literal["auto", "center", "follow", "split"] = "auto",
+                        db: Session = Depends(get_db)):
+    """Six frames from the clip with the planned crop drawn on them (green box)
+    and detected faces (thin yellow boxes). Real frames, real plan."""
+    import cv2
+    import numpy as np
+    from app.config import FFMPEG_EXE
+    from app.services.vision import reframe as rf
+
+    clip = _get_clip(db, clip_id)
+    video = db.get(Video, clip.video_id)
+    reframe, info = await run_in_threadpool(plan_reframe, db, clip, video, aspect, mode)
+    analysis = rf.from_cache(clip.reframe_cache["analysis"]) if clip.reframe_cache else None
+    n = 6
+    times = [clip.start_time + (clip.end_time - clip.start_time) * (i + 0.5) / n for i in range(n)]
+
+    def grab(t):
+        proc = __import__("subprocess").run(
+            [str(FFMPEG_EXE), "-v", "error", "-ss", f"{t:.2f}", "-i", video.storage_path, "-frames:v", "1",
+             "-vf", "scale=480:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
+            capture_output=True, creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+        return cv2.imdecode(np.frombuffer(proc.stdout, np.uint8), cv2.IMREAD_COLOR)
+
+    def crop_rect(rel_t, w, h):
+        num, den = (int(x) for x in aspect.split(":"))
+        if reframe and reframe.get("mode") == "split":
+            return None
+        cw = min(w, h * num / den)
+        ch = min(h, w * den / num)
+        cx = 0.5
+        if reframe and reframe.get("mode") == "follow":
+            path = reframe["path"]
+            cx = min(path, key=lambda p: abs(p[0] - rel_t))[1]
+        x = min(max(cx * w - cw / 2, 0), w - cw)
+        return int(x), int((h - ch) / 2), int(cw), int(ch)
+
+    tiles = []
+    for t in times:
+        img = await run_in_threadpool(grab, t)
+        if img is None:
+            continue
+        h, w = img.shape[:2]
+        rel = t - clip.start_time
+        if analysis and analysis.times:
+            i = min(range(len(analysis.times)), key=lambda k: abs(analysis.times[k] - rel))
+            for f in analysis.faces[i]:
+                fw = f.w * w
+                cv2.rectangle(img, (int(f.x * w - fw / 2), int(f.y * h - fw / 2)), (int(f.x * w + fw / 2), int(f.y * h + fw / 2)), (0, 220, 255), 1)
+        r = crop_rect(rel, w, h)
+        if r:
+            x, y, cw, ch = r
+            overlay = img.copy()
+            overlay[:, :x] = overlay[:, :x] // 3
+            overlay[:, x + cw:] = overlay[:, x + cw:] // 3
+            img = overlay
+            cv2.rectangle(img, (x, y), (x + cw - 1, y + ch - 1), (80, 220, 80), 2)
+        elif reframe and reframe.get("mode") == "split":
+            for (cx, _cy), col in ((reframe["left"], (80, 220, 80)), (reframe["right"], (220, 160, 60))):
+                cv2.circle(img, (int(cx * w), int(h / 2)), 10, col, 3)
+        cv2.putText(img, f"{rel:.1f}s", (8, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        tiles.append(img)
+    if not tiles:
+        raise HTTPException(status_code=422, detail="Couldn't read frames")
+    row1 = np.hstack(tiles[:3])
+    row2 = np.hstack(tiles[3:6]) if len(tiles) >= 6 else None
+    sheet = np.vstack([row1, row2]) if row2 is not None and row2.shape[1] == row1.shape[1] else row1
+    ok, jpg = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 82])
+    return Response(jpg.tobytes(), media_type="image/jpeg")

@@ -128,6 +128,8 @@ class Clip(Base):
     caption_words = Column(JSON, nullable=True)
     # Last caption style options used for this clip
     caption_settings = Column(JSON, nullable=True)
+    # Cached face/scene analysis for smart reframing (recomputed if the clip changes)
+    reframe_cache = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -196,6 +198,7 @@ _ADDED_COLUMNS = {
         "user_edited": "BOOLEAN NOT NULL DEFAULT 0",
         "caption_words": "JSON",
         "caption_settings": "JSON",
+        "reframe_cache": "JSON",
     },
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",

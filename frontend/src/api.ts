@@ -196,6 +196,21 @@ export interface ClipCaptions {
   styles: Record<CaptionStyle, string>
 }
 
+export type ReframeMode = "auto" | "center" | "follow" | "split"
+
+export interface ReframeInfo {
+  requested: ReframeMode
+  used: "center" | "follow" | "split"
+  aspect: AspectRatio
+  note?: string
+  frames_analysed?: number
+  face_share?: number
+  two_person_share?: number
+  scene_cuts?: number[]
+  analysis_seconds: number
+  sheet_url: string
+}
+
 export interface Settings {
   whisper_model: "tiny" | "base" | "small"
   min_clip_duration: number
@@ -210,6 +225,7 @@ export interface Settings {
   caption_size: CaptionOptions["size"]
   caption_uppercase: boolean
   caption_keywords: boolean
+  reframe_mode: ReframeMode
   caption_styles?: Record<CaptionStyle, string>
   info?: Record<string, string>
 }
@@ -328,16 +344,25 @@ export const api = {
   saveCaptionSettings: (clipId: number, options: Partial<CaptionOptions>) =>
     request<{ options: CaptionOptions }>(`/api/clips/${clipId}/caption-settings`, json("PUT", options)),
   /** Renders a real short preview (a few seconds) with these caption options. */
-  captionPreview: (clipId: number, options: Partial<CaptionOptions>, aspect_ratio: AspectRatio) =>
+  captionPreview: (clipId: number, options: Partial<CaptionOptions>, aspect_ratio: AspectRatio, reframe?: ReframeMode) =>
     request<{ url: string; render_seconds: number; has_captions: boolean }>(
       `/api/clips/${clipId}/caption-preview`,
-      json("POST", { options, aspect_ratio }),
+      json("POST", { options, aspect_ratio, reframe }),
     ),
+  /** Analyses faces/scenes (cached per clip) and returns the planned framing. */
+  reframeInfo: (clipId: number, aspect: AspectRatio, mode: ReframeMode) =>
+    request<ReframeInfo>(`/api/clips/${clipId}/reframe?aspect=${encodeURIComponent(aspect)}&mode=${mode}`),
   captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => `/api/clips/${clipId}/captions.${fmt}`,
 
   startExport: (
     clipId: number,
-    opts: { aspect_ratio?: AspectRatio; burn_subtitles?: boolean; video_quality?: Quality; captions?: Partial<CaptionOptions> } = {},
+    opts: {
+      aspect_ratio?: AspectRatio
+      burn_subtitles?: boolean
+      video_quality?: Quality
+      captions?: Partial<CaptionOptions>
+      reframe?: ReframeMode
+    } = {},
   ) =>
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
   exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
