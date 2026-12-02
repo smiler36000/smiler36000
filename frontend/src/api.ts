@@ -201,6 +201,22 @@ export interface ClipCaptions {
   styles: Record<CaptionStyle, string>
 }
 
+export interface TightenOptions {
+  remove_pauses: boolean
+  max_pause: number
+  remove_fillers: boolean
+}
+
+export interface TightenStats {
+  original_seconds: number
+  final_seconds: number
+  removed_seconds: number
+  removed_pauses: number
+  removed_fillers: number
+  kept_noisy_gaps: number
+  audio_checked: boolean
+}
+
 export type ReframeMode = "auto" | "center" | "follow" | "split"
 
 export interface ReframeInfo {
@@ -231,6 +247,10 @@ export interface Settings {
   caption_uppercase: boolean
   caption_keywords: boolean
   reframe_mode: ReframeMode
+  remove_pauses: boolean
+  max_pause: number
+  remove_fillers: boolean
+  normalize_audio: boolean
   caption_styles?: Record<CaptionStyle, string>
   info?: Record<string, string>
 }
@@ -357,6 +377,11 @@ export const api = {
       `/api/clips/${clipId}/caption-preview`,
       json("POST", { options, aspect_ratio, reframe }),
     ),
+  /** How much pause/filler removal would shorten the clip (nothing is rendered). */
+  tightenPreview: (clipId: number, o: TightenOptions) =>
+    request<TightenStats>(
+      `/api/clips/${clipId}/tighten-preview?remove_pauses=${o.remove_pauses}&max_pause=${o.max_pause}&remove_fillers=${o.remove_fillers}`,
+    ),
   /** Analyses faces/scenes (cached per clip) and returns the planned framing. */
   reframeInfo: (clipId: number, aspect: AspectRatio, mode: ReframeMode) =>
     request<ReframeInfo>(`/api/clips/${clipId}/reframe?aspect=${encodeURIComponent(aspect)}&mode=${mode}`),
@@ -370,6 +395,8 @@ export const api = {
       video_quality?: Quality
       captions?: Partial<CaptionOptions>
       reframe?: ReframeMode
+      tighten?: TightenOptions
+      normalize_audio?: boolean
     } = {},
   ) =>
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
