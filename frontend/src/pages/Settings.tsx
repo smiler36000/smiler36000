@@ -125,6 +125,19 @@ export const Settings = () => {
                 </select>
               </div>
               <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Framing</label>
+                <select
+                  value={s.reframe_mode}
+                  onChange={(e) => set("reframe_mode", e.target.value as SettingsT["reframe_mode"])}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  <option value="auto">Auto: follow faces when found</option>
+                  <option value="follow">Follow the main face</option>
+                  <option value="split">Two people stacked (9:16)</option>
+                  <option value="center">Centre crop</option>
+                </select>
+              </div>
+              <div>
                 <label className="block text-sm font-medium text-slate-300 mb-1">Quality</label>
                 <select
                   value={s.video_quality}

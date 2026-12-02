@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { Captions, Eye, FileText, Loader2, RotateCcw, Save, AlertCircle } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Toggle, Badge } from "./ui"
-import { api, errorMessage, type AspectRatio, type CaptionOptions, type CaptionStyle, type CaptionWord } from "../api"
+import { api, errorMessage, type AspectRatio, type CaptionOptions, type CaptionStyle, type CaptionWord, type ReframeMode } from "../api"
 
 const STYLE_HINTS: Record<CaptionStyle, string> = {
   clean: "White, outlined, short phrases",
@@ -24,9 +24,11 @@ export const CaptionsPanel = ({
   onEnabledChange,
   options,
   onOptionsChange,
+  reframe,
 }: {
   clipId: number
   aspect: AspectRatio
+  reframe?: ReframeMode
   enabled: boolean
   onEnabledChange: (v: boolean) => void
   options: CaptionOptions | null
@@ -72,7 +74,7 @@ export const CaptionsPanel = ({
     setBusy("preview")
     setError(null)
     try {
-      const r = await api.captionPreview(clipId, options, aspect)
+      const r = await api.captionPreview(clipId, options, aspect, reframe)
       setPreview({ url: r.url, seconds: r.render_seconds })
     } catch (e) {
       setError(errorMessage(e))

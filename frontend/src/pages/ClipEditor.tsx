@@ -15,7 +15,7 @@ import {
   SkeletonText,
 } from "../components/ui"
 import { CaptionsPanel } from "../components/CaptionsPanel"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -37,6 +37,9 @@ export const ClipEditor = () => {
   const [aspect, setAspect] = useState<AspectRatio>("9:16")
   const [subtitles, setSubtitles] = useState(true)
   const [captionOptions, setCaptionOptions] = useState<CaptionOptions | null>(null)
+  const [reframe, setReframe] = useState<ReframeMode>("auto")
+  const [framing, setFraming] = useState<ReframeInfo | null>(null)
+  const [checkingFraming, setCheckingFraming] = useState(false)
   const [quality, setQuality] = useState<Quality>("medium")
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -60,6 +63,7 @@ export const ClipEditor = () => {
         setAspect(s.aspect_ratio)
         setSubtitles(s.burn_subtitles)
         setQuality(s.video_quality)
+        setReframe(s.reframe_mode ?? "auto")
         if (last.status !== "not_started") setExp(last)
         setFiles(await api.listExports(clipId))
       } catch (e) {
@@ -113,6 +117,7 @@ export const ClipEditor = () => {
           burn_subtitles: subtitles,
           video_quality: quality,
           captions: captionOptions ?? undefined,
+          reframe,
         }),
       )
     } catch (e) {
@@ -315,6 +320,54 @@ export const ClipEditor = () => {
                   </button>
                 ))}
               </div>
+              <label className="block text-sm font-medium text-slate-300 mt-5 mb-1">Framing</label>
+              <select
+                value={reframe}
+                onChange={(e) => {
+                  setReframe(e.target.value as ReframeMode)
+                  setFraming(null)
+                }}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+              >
+                <option value="auto">Auto: follow faces when found</option>
+                <option value="follow">Follow the main face</option>
+                <option value="split">Two people stacked (9:16)</option>
+                <option value="center">Centre crop</option>
+              </select>
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                isLoading={checkingFraming}
+                disabled={checkingFraming}
+                onClick={async () => {
+                  setCheckingFraming(true)
+                  setError(null)
+                  try {
+                    setFraming(await api.reframeInfo(clip.id, aspect, reframe))
+                  } catch (e) {
+                    setError(errorMessage(e))
+                  } finally {
+                    setCheckingFraming(false)
+                  }
+                }}
+              >
+                Check framing
+              </Button>
+              {framing && (
+                <div className="mt-3">
+                  <img src={framing.sheet_url} alt="Planned crop on six frames of the clip" className="w-full rounded-lg border border-slate-700" />
+                  <p className="text-xs text-slate-400 mt-2">
+                    Using: <b className="text-slate-200">{{ center: "centre crop", follow: "follow main face", split: "two people stacked" }[framing.used]}</b>
+                    {framing.face_share != null && <> · faces in {Math.round(framing.face_share * 100)}% of frames</>}
+                    {framing.scene_cuts && <> · {framing.scene_cuts.length} scene cut(s)</>}
+                    {framing.two_person_share != null && framing.two_person_share > 0 && <> · two people in {Math.round(framing.two_person_share * 100)}%</>}
+                    {" "}· analysed in {framing.analysis_seconds}s
+                  </p>
+                  {framing.note && <p className="text-xs text-amber-300 mt-1">{framing.note}</p>}
+                  <p className="text-[11px] text-slate-500 mt-1">Green box = what the video will show; yellow = detected faces.</p>
+                </div>
+              )}
               <label className="block text-sm font-medium text-slate-300 mt-5 mb-1">Quality</label>
               <select
                 value={quality}
@@ -335,6 +388,7 @@ export const ClipEditor = () => {
             onEnabledChange={setSubtitles}
             options={captionOptions}
             onOptionsChange={setCaptionOptions}
+            reframe={reframe}
           />
 
           {(exp || files.length > 0) && (
