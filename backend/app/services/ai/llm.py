@@ -42,7 +42,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SYSTEM_PROMPT = (
     "You write short social-media copy for video clips. Use ONLY facts, names and numbers that appear in "
-    "the transcript. Never invent statistics, names or claims. Write in the same language as the transcript."
+    "the transcript. Never invent statistics, names, studies or claims, and don't add facts the speaker didn't say. Write in the same language as the transcript."
 )
 USER_TEMPLATE = (
     "Transcript of the clip:\n\"\"\"\n{text}\n\"\"\"\n\n"
@@ -107,7 +107,7 @@ class LocalLLM:
     def chat_json(self, system: str, user: str, max_tokens: int = 320) -> dict:
         out = _post(f"http://127.0.0.1:{self.port}/v1/chat/completions", {
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": 0.7,
+            "temperature": 0.3,        # low: stay close to the transcript
             "max_tokens": max_tokens,
             "response_format": {"type": "json_object"},
         }, timeout=GENERATE_TIMEOUT)
@@ -141,7 +141,7 @@ def clean_ai_output(raw: Dict[str, Any], transcript: str) -> Dict[str, Any]:
             if 3 <= len(t) <= 90 and ok(t) and t.lower() not in (x.lower() for x in titles):
                 titles.append(t)
     desc = raw.get("description") if isinstance(raw.get("description"), str) else ""
-    desc = " ".join(desc.split())[:300]
+    desc = " ".join(w for w in desc.split() if not w.startswith("#"))[:300]   # hashtags go in their own list
     if desc and not ok(desc):
         desc = ""
     tags: List[str] = []
@@ -206,12 +206,20 @@ def run_metadata_job(clip_id: int, cancel: threading.Event) -> None:
             clip.social_metadata = meta
             db.commit()
             return
+        # Fallbacks always come from a fresh OFFLINE extraction (faithful to the
+        # transcript), never from an earlier AI result.
+        from app.services.ai.metadata import generate_offline
+        from app.services.captions import transcript_for
+
+        t = transcript_for(db, clip)
+        offline = generate_offline(text, (t.text or "") if t else "")
         meta = dict(clip.social_metadata or {})
-        offline_titles = [t for t in meta.get("titles", []) if t not in ai["titles"]]
+        offline_titles = [x for x in offline["titles"] if x not in ai["titles"]]
         meta.update(
-            titles=(ai["titles"] + offline_titles[:1]) or meta.get("titles", []),
-            description=ai["description"] or meta.get("description", ""),
-            hashtags=ai["hashtags"] or meta.get("hashtags", []),
+            titles=(ai["titles"] + offline_titles[:1]) or offline["titles"],
+            description=ai["description"] or offline["description"],
+            description_source="ai" if ai["description"] else "offline",
+            hashtags=ai["hashtags"] or offline["hashtags"],
             method="ai",
             ai_status="done",
             ai_timing=ai["timing"],

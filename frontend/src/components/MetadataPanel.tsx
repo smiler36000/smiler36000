@@ -156,7 +156,7 @@ export const MetadataPanel = ({ clipId, onUseTitle }: { clipId: number; onUseTit
           </p>
         )}
         {meta?.method === "ai" && meta.ai_timing && busy !== "ai" && (
-          <p className="text-[11px] text-slate-500 mt-2">Written on this PC in {meta.ai_timing.total_seconds}s. Check facts before posting.</p>
+          <p className="text-[11px] text-amber-300 mt-2">Draft written on this PC in {meta.ai_timing.total_seconds}s by a small local model. It can add things the speaker didn&apos;t say, so check it before posting.</p>
         )}
         {error && <p className="text-xs text-red-400 mt-2">{error}</p>}
         <p className="text-[11px] text-slate-500 mt-2">Saved with each export as a .txt file next to the MP4.</p>
