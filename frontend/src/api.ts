@@ -169,6 +169,33 @@ export interface StorageInfo {
   drive: { path: string; free_bytes: number; total_bytes: number }
 }
 
+export type CaptionStyle = "clean" | "highlight" | "pop" | "boxed" | "bold" | "minimal"
+
+export interface CaptionOptions {
+  style: CaptionStyle
+  position: "bottom" | "middle" | "top"
+  size: "small" | "medium" | "large"
+  uppercase: boolean
+  highlight_keywords: boolean
+  words_per_line: number | null
+  text_color: string
+  accent_color: string
+}
+
+export interface CaptionWord {
+  word: string
+  start: number
+  end: number
+}
+
+export interface ClipCaptions {
+  clip_id: number
+  edited: boolean
+  words: CaptionWord[]
+  options: CaptionOptions
+  styles: Record<CaptionStyle, string>
+}
+
 export interface Settings {
   whisper_model: "tiny" | "base" | "small"
   min_clip_duration: number
@@ -178,6 +205,12 @@ export interface Settings {
   aspect_ratio: AspectRatio
   burn_subtitles: boolean
   video_quality: Quality
+  caption_style: CaptionStyle
+  caption_position: CaptionOptions["position"]
+  caption_size: CaptionOptions["size"]
+  caption_uppercase: boolean
+  caption_keywords: boolean
+  caption_styles?: Record<CaptionStyle, string>
   info?: Record<string, string>
 }
 
@@ -289,7 +322,23 @@ export const api = {
     request<Clip>(`/api/clips/${id}`, json("PUT", changes)),
   deleteClip: (id: number) => request<{ message: string }>(`/api/clips/${id}`, { method: "DELETE" }),
 
-  startExport: (clipId: number, opts: { aspect_ratio?: AspectRatio; burn_subtitles?: boolean; video_quality?: Quality } = {}) =>
+  getCaptions: (clipId: number) => request<ClipCaptions>(`/api/clips/${clipId}/captions`),
+  saveCaptionWords: (clipId: number, words: CaptionWord[]) => request<ClipCaptions>(`/api/clips/${clipId}/captions`, json("PUT", { words })),
+  resetCaptionWords: (clipId: number) => request<ClipCaptions>(`/api/clips/${clipId}/captions`, { method: "DELETE" }),
+  saveCaptionSettings: (clipId: number, options: Partial<CaptionOptions>) =>
+    request<{ options: CaptionOptions }>(`/api/clips/${clipId}/caption-settings`, json("PUT", options)),
+  /** Renders a real short preview (a few seconds) with these caption options. */
+  captionPreview: (clipId: number, options: Partial<CaptionOptions>, aspect_ratio: AspectRatio) =>
+    request<{ url: string; render_seconds: number; has_captions: boolean }>(
+      `/api/clips/${clipId}/caption-preview`,
+      json("POST", { options, aspect_ratio }),
+    ),
+  captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => `/api/clips/${clipId}/captions.${fmt}`,
+
+  startExport: (
+    clipId: number,
+    opts: { aspect_ratio?: AspectRatio; burn_subtitles?: boolean; video_quality?: Quality; captions?: Partial<CaptionOptions> } = {},
+  ) =>
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
   exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
   latestExport: (clipId: number) => request<ExportStatus>(`/api/exports/${clipId}`),
