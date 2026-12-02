@@ -323,7 +323,7 @@ def _crop_box(src_w: int, src_h: int, num: int, den: int, zoom: float = 1.0) -> 
 
 
 def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict], work_dir: Optional[str],
-                   src_label: str = "[0:v]"):
+                   src_label: str = "[0:v]", fps: float = 30.0):
     """Filter graph from [0:v] to [base] for the chosen reframing.
 
     reframe = None / {"mode": "center"}           centre crop (original behaviour)
@@ -352,7 +352,7 @@ def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict],
     cw, ch = _crop_box(src_w, src_h, num, den)
     y = (src_h - ch) // 2
     path = reframe.get("path") or [(0.0, 0.5)]
-    fps = 30.0
+    fps = float(fps or 30.0)
     duration = reframe.get("duration") or (path[-1][0] + 1.0)
     lines, k = [], 0
     n_frames = int(duration * fps) + 2
@@ -419,6 +419,41 @@ def _cut_graph(segments: List[tuple], has_audio: bool) -> str:
     return ";".join(parts)
 
 
+def output_size(aspect: str, resolution: str = "1080") -> tuple:
+    """Output frame size: 1080p (1080x1920 etc.) or 720p (720x1280 etc.)."""
+    w, h = ASPECT_SIZES[aspect]
+    if str(resolution) == "720":
+        return w * 2 // 3, h * 2 // 3
+    return w, h
+
+
+def output_fps(requested: Optional[int], source_fps: Optional[float]) -> int:
+    """60 fps only when the source really has about 50 fps or more; otherwise
+    30 (a 30 fps source exported at 60 would just repeat every frame)."""
+    if int(requested or 30) >= 60 and source_fps and source_fps >= 49.5:
+        return 60
+    return 30
+
+
+def _loudnorm_filter(m: Optional[Dict[str, str]]) -> str:
+    if m:
+        return (f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+    return f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11"
+
+
+def _logo_graph(logo: dict, idx: int, out_w: int, in_label: str) -> str:
+    """Overlay a (transparent) logo in a corner: size and margin are % of the width."""
+    lw = max(16, int(out_w * float(logo.get("size", 18)) / 100) // 2 * 2)
+    margin = int(out_w * float(logo.get("margin", 4)) / 100)
+    pos = logo.get("position", "top-right")
+    x = f"{margin}" if pos.endswith("left") else f"W-w-{margin}"
+    y = f"{margin}" if pos.startswith("top") else f"H-h-{margin}"
+    opacity = min(1.0, max(0.1, float(logo.get("opacity", 0.85))))
+    return (f"[{idx}:v]scale={lw}:-1:flags=lanczos,format=rgba,colorchannelmixer=aa={opacity:.2f}[logo];"
+            f"{in_label}[logo]overlay=x={x}:y={y}:shortest=1:format=auto[branded]")
+
+
 def render_clip(
     video_path: str,
     start: float,
@@ -432,26 +467,35 @@ def render_clip(
     reframe: Optional[dict] = None,
     segments: Optional[List[tuple]] = None,
     normalize_audio: bool = False,
+    resolution: str = "1080",
+    fps_out: int = 30,
+    brand: Optional[dict] = None,
 ) -> str:
     """Frame-accurate render of [start, end].
 
     Optional steps, in order: keep only `segments` (pause/filler removal,
     clip-relative seconds), crop (centre / follow a face / two-person split),
     scale, burn captions (ass_text must already use the output timeline),
+    overlay a logo, add an intro/outro (brand = brand.render_options()),
     encode H.264 (or best available) + AAC, normalise loudness to about -14 LUFS.
     """
     if end <= start:
         raise ValueError("end must be greater than start")
-    out_w, out_h = ASPECT_SIZES[aspect]
+    out_w, out_h = output_size(aspect, resolution)
+    fps_out = 60 if int(fps_out) >= 60 else 30
     enc = detect_encoder()
     work_dir = work_dir or str(TEMP_DIR)
     info = probe_video(video_path)
     has_audio = bool(info.get("has_audio"))
     fps = info.get("fps") if info.get("fps") and 5 <= info["fps"] <= 120 else 30.0
+    brand = brand or {}
+    logo = brand.get("logo")
+    bumpers = [(slot, brand[slot]) for slot in ("intro", "outro") if brand.get(slot)]
 
     graph_parts = []
     v_label, a_label = "[0:v]", "[0:a]" if has_audio else None
     duration = end - start
+    main_len = duration
     if segments and not (len(segments) == 1 and segments[0][0] <= 0.001 and segments[0][1] >= duration - 0.001):
         # Snap cut points to the source frame grid so every kept piece has
         # exactly the same video and audio length: no lip-sync drift, however
@@ -462,12 +506,13 @@ def render_clip(
             if b2 - a2 >= 1 / fps:
                 snapped.append((a2, b2))
         segments = snapped or [(0.0, duration)]
+        main_len = sum(b - a for a, b in segments)
         graph_parts.append(_cut_graph(segments, has_audio))
         v_label, a_label = "[cv]", ("[ca]" if has_audio else None)
 
-    rgraph, temp_files = _reframe_graph(aspect, out_w, out_h, reframe, work_dir, src_label=v_label)
+    rgraph, temp_files = _reframe_graph(aspect, out_w, out_h, reframe, work_dir, src_label=v_label, fps=fps_out)
     graph_parts.append(rgraph)
-    tail = []
+    label = "[base]"
     if ass_text:
         # Run FFmpeg inside work_dir and refer to the .ass file by a plain
         # relative name: avoids filter-escaping problems with Windows paths
@@ -476,38 +521,87 @@ def render_clip(
         with open(os.path.join(work_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(ass_text)
         temp_files.append(os.path.join(work_dir, ass_name))
-        tail.append(f"subtitles={ass_name}")
-    tail.append("format=yuv420p" if enc in ("libx264", "mpeg4") else "format=nv12")
-    graph_parts.append(f"[base]{','.join(tail)}[v]")
+        graph_parts.append(f"{label}subtitles={ass_name}[subbed]")
+        label = "[subbed]"
 
-    audio_map = []
+    extra_inputs: List[str] = []
+    next_idx = 1
+    if logo:
+        extra_inputs += ["-loop", "1", "-i", os.path.abspath(logo["path"])]
+        graph_parts.append(_logo_graph(logo, next_idx, out_w, label))
+        label = "[branded]"
+        next_idx += 1
+
+    pix = "yuv420p" if enc in ("libx264", "mpeg4") else "nv12"
+    main_audio = None   # filter label of the finished main audio, if any
     if has_audio:
         if normalize_audio:
             # Two-pass EBU R128 normalisation to -14 LUFS (typical for social
             # video): pass 1 measures the clip's audio, pass 2 applies an
             # exact linear gain (falls back to one-pass if measuring fails).
-            m = measure_loudness(video_path, start, end)
-            if m:
-                ln = (f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
-                      f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
-            else:
-                ln = f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11"
-            graph_parts.append(f"{a_label}{ln},aresample=48000[a]")
-            audio_map = ["-map", "[a]"]
-        elif a_label == "[ca]":
-            audio_map = ["-map", "[ca]"]
+            graph_parts.append(f"{a_label}{_loudnorm_filter(measure_loudness(video_path, start, end))},aresample=48000[a]")
+            main_audio = "[a]"
         else:
+            main_audio = a_label
+
+    if not bumpers:
+        graph_parts.append(f"{label}fps={fps_out},format={pix}[v]")
+        if main_audio == "[a]" or main_audio == "[ca]":
+            audio_map = ["-map", main_audio]
+        elif main_audio:
             audio_map = ["-map", "0:a:0"]
+        else:
+            audio_map = []
+    else:
+        # Intro / outro: scaled to fit (letterboxed, never stretched), same
+        # frame rate and audio format as the clip, then joined with concat.
+        need_audio = has_audio or any(b.get("has_audio") for _s, b in bumpers)
+        pieces = {}
+        for slot, b in bumpers:
+            idx = next_idx
+            next_idx += 1
+            extra_inputs += ["-i", os.path.abspath(b["path"])]
+            d = float(b["duration"])
+            graph_parts.append(
+                f"[{idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps={fps_out},"
+                f"trim=duration={d:.3f},setpts=PTS-STARTPTS,format=yuv420p[{slot}v]")
+            if need_audio:
+                if b.get("has_audio"):
+                    norm = (_loudnorm_filter(measure_loudness(b["path"], 0.0, d)) + ",") if normalize_audio else ""
+                    src = f"[{idx}:a]{norm}"
+                else:
+                    src = "anullsrc=r=48000:cl=stereo,"
+                graph_parts.append(f"{src}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                                   f"apad,atrim=duration={d:.3f},asetpts=PTS-STARTPTS[{slot}a]")
+            pieces[slot] = (f"[{slot}v]", f"[{slot}a]" if need_audio else "")
+        graph_parts.append(f"{label}fps={fps_out},format=yuv420p[mainv]")
+        if need_audio:
+            src = main_audio if main_audio else "anullsrc=r=48000:cl=stereo,"
+            graph_parts.append(f"{src}aresample=48000,"
+                               f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                               f"apad,atrim=duration={main_len:.3f},asetpts=PTS-STARTPTS[maina]")
+        order = [pieces["intro"]] if "intro" in pieces else []
+        order.append(("[mainv]", "[maina]" if need_audio else ""))
+        if "outro" in pieces:
+            order.append(pieces["outro"])
+        joined = "".join(v + a for v, a in order)
+        graph_parts.append(f"{joined}concat=n={len(order)}:v=1:a={1 if need_audio else 0}[catv]"
+                           + ("[cata]" if need_audio else ""))
+        graph_parts.append(f"[catv]format={pix}[v]")
+        audio_map = ["-map", "[cata]"] if need_audio else []
 
     tmp = _temp_output(output_path)
     args = [
-        "-ss", f"{start:.3f}", "-i", os.path.abspath(video_path),
-        "-t", f"{duration:.3f}",
+        # -t as an INPUT option: limits only the source clip, so an
+        # intro/outro can make the output longer than the clip itself.
+        "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", os.path.abspath(video_path),
+        *extra_inputs,
         "-filter_complex", ";".join(graph_parts),
         "-map", "[v]", *audio_map,
         "-filter_threads", "2",
         *_encoder_args(enc, quality, out_h),
-        "-r", "30",
+        "-r", str(fps_out),
         "-c:a", "aac", "-b:a", "128k", "-ac", "2",
         "-movflags", "+faststart",
         tmp,
@@ -541,8 +635,14 @@ def export_clip(
     reframe_mode: str = "center",
     tighten: Optional[dict] = None,
     normalize_audio: bool = False,
+    resolution: str = "1080",
+    fps: int = 30,
+    brand_kit_id: Optional[str] = None,
 ) -> str:
     """Render a clip from the database into EXPORTS_DIR. Returns the path.
+
+    resolution "1080"/"720"; fps 30/60 (60 only if the source has ~50+ fps);
+    brand_kit_id adds that kit's logo, intro/outro and caption colours.
 
     Captions use the clip's edited words if any, otherwise the transcript,
     styled with caption_options (merged over the clip's / default settings).
@@ -576,15 +676,25 @@ def export_clip(
         out_words = remap_words(words, clip.start_time, tmap)   # times start at 0
         out_len = tmap.duration
 
+        from app.services import brand as brand_store
+
+        kit = brand_store.get_kit(brand_kit_id)
+        if brand_kit_id and kit is None:
+            raise ValueError("The selected brand kit no longer exists")
+        fps_out = output_fps(fps, probe_video(video.storage_path).get("fps"))
+
         ass_text = None
         if burn_subtitles:
-            w, h = ASPECT_SIZES[aspect]
-            options = caption_options_for(clip, caption_options)
+            w, h = output_size(aspect, resolution)
+            # Brand colours (when the kit has them switched on) win over the
+            # clip's own caption colours.
+            options = caption_options_for(clip, {**(caption_options or {}), **brand_store.caption_colors(kit)})
             ass_text = build_ass(0.0, out_len, w, h, words=out_words,
                                  segments=None if out_words else segments, options=options)
 
         EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}.mp4"
+        variant = ("_720p" if str(resolution) == "720" else "") + ("_60fps" if fps_out == 60 else "")
+        name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}{variant}.mp4"
         output_path = str(EXPORTS_DIR / name)
         from app.services.reframing import plan as plan_reframe
 
@@ -593,7 +703,8 @@ def export_clip(
             reframe = {**reframe, "path": remap_path(reframe["path"], tmap), "duration": out_len}
         render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
-                    reframe=reframe, segments=keep, normalize_audio=normalize_audio)
+                    reframe=reframe, segments=keep, normalize_audio=normalize_audio,
+                    resolution=resolution, fps_out=fps_out, brand=brand_store.render_options(kit))
 
         meta = clip.social_metadata or {}
         if meta.get("description") or meta.get("hashtags"):

@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import PROJECT_ROOT
 from app.database import init_db
-from app.api import projects, upload, process, clips, exports, health, media, settings, sources, history
+from app.api import projects, upload, process, clips, exports, health, media, settings, sources, history, brand
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
 from app.utils.job_manager import job_manager
 
@@ -77,6 +77,7 @@ app.include_router(exports.router, prefix="/api/exports", tags=["exports"])
 app.include_router(media.router, prefix="/api/media", tags=["media"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
+app.include_router(brand.router, prefix="/api/brand", tags=["brand"])
 app.include_router(history.router, prefix="/api", tags=["history"])
 app.include_router(health.router, prefix="/api", tags=["health"])
 

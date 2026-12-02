@@ -256,6 +256,10 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
                 "remove_pauses": defaults.remove_pauses, "max_pause": defaults.max_pause,
                 "remove_fillers": defaults.remove_fillers},
             normalize_audio=opts.get("normalize_audio", defaults.normalize_audio),
+            resolution=opts.get("resolution") or defaults.export_resolution,
+            fps=opts.get("fps") or defaults.export_fps,
+            # "" in the request means "no branding" for this export
+            brand_kit_id=opts["brand_kit_id"] if "brand_kit_id" in opts else defaults.brand_kit_id,
         )
 
         clip = db.get(Clip, export.clip_id)
@@ -308,7 +312,7 @@ def clean_leftover_files() -> list:
     this runs at startup before any job can start."""
     import glob
     import os
-    from app.config import TEMP_DIR, UPLOADS_DIR
+    from app.config import CLIPPILOT_STORAGE, TEMP_DIR, UPLOADS_DIR
 
     patterns = [
         str(TEMP_DIR / "audio_*.wav"),
@@ -317,6 +321,7 @@ def clean_leftover_files() -> list:
         str(TEMP_DIR / "thumb_*.jpg"),
         str(TEMP_DIR / "previews" / "*"),
         str(UPLOADS_DIR / "*.part.*"),
+        str(CLIPPILOT_STORAGE / "brand" / "files" / "*.part*"),
     ]
     removed = []
     for pattern in patterns:
