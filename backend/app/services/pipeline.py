@@ -17,7 +17,12 @@ from app.database import SessionLocal, Project, Video, ProcessingJob, Transcript
 from app.services.ai.clip_detection import detect_clips
 from app.services.ai.transcription.service import transcribe_video, TranscriptionCancelled
 from app.services.video.service import probe_video, export_clip
+from app.settings_store import load_settings
 from app.utils.job_manager import job_manager, utcnow
+
+# Export options chosen in the request, keyed by export id (jobs don't
+# survive a restart anyway, see recover_interrupted_jobs).
+export_options: dict = {}
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +67,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         progress = _Progress(db, job, cancel)
         progress(0, "Starting", status="transcribing", force=True)
 
+        settings = load_settings()
         share = 100.0 / len(videos)
         all_clips = []
         for n, video in enumerate(videos):
@@ -78,7 +84,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             def on_transcribe(frac: float, msg: str, _b=base):
                 progress(_b + share * (0.02 + 0.83 * frac), f"{msg} ({video.filename})")
 
-            result = transcribe_video(video.storage_path, on_transcribe)
+            result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model)
 
             # Replace any previous transcript for this video
             db.query(Transcript).filter(Transcript.video_id == video.id).delete()
@@ -94,7 +100,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
 
             # 3. Detect clips
             progress(base + share * 0.9, f"Finding clips ({video.filename})", status="analysing", force=True)
-            found = detect_clips(result["segments"])
+            found = detect_clips(result["segments"], settings.detection_config())
 
             # Drop earlier untouched suggestions for this video; keep clips the
             # user approved/edited or that have exports.
@@ -128,7 +134,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         job.progress = 100
         job.message = (
             f"Found {len(all_clips)} clip(s)" if all_clips
-            else "No clip of 15-60 s of speech was found in this video"
+            else f"No clip of {settings.min_clip_duration}-{settings.max_clip_duration} s of speech was found"
         )
         job.completed_at = utcnow()
         db.commit()
@@ -168,10 +174,17 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             export.status, export.message = "cancelled", "Cancelled by user"
             db.commit()
             return
-        export.status, export.progress = "processing", 10
+        opts = export_options.pop(export_id, None) or {}
+        defaults = load_settings()
+        export.status, export.progress, export.message = "processing", 10, "Rendering"
         db.commit()
 
-        output = export_clip(export.clip_id)
+        output = export_clip(
+            export.clip_id,
+            aspect=opts.get("aspect_ratio") or defaults.aspect_ratio,
+            burn_subtitles=opts.get("burn_subtitles", defaults.burn_subtitles),
+            quality=opts.get("video_quality") or defaults.video_quality,
+        )
 
         clip = db.get(Clip, export.clip_id)
         export.export_path = output

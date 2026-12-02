@@ -4,16 +4,24 @@ POST /api/exports/{clip_id}/export   queue an export of a clip
 GET  /api/exports/{clip_id}          latest export of a clip
 GET  /api/exports/{export_id}/status status of one export job
 
-Phase 1 exports are stream-copy cuts of the source video into
-ClipPilotData/exports (no reframing or subtitles yet; the start snaps to
-the nearest keyframe).
+GET  /api/exports/{export_id}/download  the MP4 file
+
+Exports are frame-accurate renders into ClipPilotData/exports: centre
+crop to 9:16 / 1:1 / 16:9, optional word-timed captions, H.264 + AAC.
 """
 
+import os
+from typing import Optional
+
 from fastapi import APIRouter, HTTPException, Depends
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.config import EXPORTS_DIR
 from app.database import get_db, Clip, Export
+from app.services.pipeline import export_options
+from app.settings_store import AspectRatio, Quality
 from app.utils.job_manager import job_manager
 
 router = APIRouter(tags=["exports"])
@@ -52,9 +60,28 @@ def get_export_status(export_id: int, db: Session = Depends(get_db)):
     return export_to_dict(export)
 
 
+class ExportRequest(BaseModel):
+    """Optional export options; omitted values use the saved settings."""
+    aspect_ratio: Optional[AspectRatio] = None
+    burn_subtitles: Optional[bool] = None
+    video_quality: Optional[Quality] = None
+
+
+@router.get("/{export_id}/download")
+def download_export(export_id: int, db: Session = Depends(get_db)):
+    """Download a finished export as an MP4 file."""
+    export = db.get(Export, export_id)
+    if not export or export.status != "completed":
+        raise HTTPException(status_code=404, detail="Export not found or not finished")
+    if not os.path.isfile(export.export_path):
+        raise HTTPException(status_code=410, detail="The exported file was moved or deleted")
+    return FileResponse(export.export_path, media_type="video/mp4",
+                        filename=os.path.basename(export.export_path))
+
+
 @router.post("/{clip_id}/export")
-def start_export(clip_id: int, db: Session = Depends(get_db)):
-    """Queue an export of a clip."""
+def start_export(clip_id: int, body: Optional[ExportRequest] = None, db: Session = Depends(get_db)):
+    """Queue an export of a clip (crop to aspect ratio, optional captions)."""
     clip = db.get(Clip, clip_id)
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
@@ -80,5 +107,7 @@ def start_export(clip_id: int, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(export)
 
+    if body is not None:
+        export_options[export.id] = body.model_dump(exclude_none=True)
     job_manager.submit("export", export.id)
     return {**export_to_dict(export), "message": "Export queued"}

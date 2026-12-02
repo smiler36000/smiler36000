@@ -1,34 +1,6 @@
 import React from "react"
 import {
-  Play,
-  Pause,
-  Download,
-  Upload as UploadIcon,
-  Trash2 as Trash,
-  Edit2 as Edit,
-  Settings as SettingsIcon,
-  Sparkles,
-  Eye,
-  EyeOff,
-  ChevronLeft,
-  ChevronRight,
-  Clock,
-  CheckCircle2 as CheckCircle,
-  AlertCircle,
   Loader2 as Loader,
-  Film,
-  Crop,
-  BarChart3 as BarChart,
-  Activity,
-  Link,
-  Copy,
-  MoreHorizontal,
-  Menu,
-  Maxmimize as Maximize,
-  Minimize,
-  Volume2 as Volume,
-  Mic,
-  Hash,
 } from "lucide-react"
 
 // ============================================
@@ -229,13 +201,16 @@ export const ProgressBar = ({ value, color = "purple-600", showLabel = true, cla
 export interface StatCardProps {
   title: string
   value: string | number
-  icon: React.ReactNode
+  icon: React.ReactNode | React.ElementType
   color?: string
   trend?: string
   trendUp?: boolean
 }
 
-export const StatCard = ({ title, value, icon: Icon, color = "purple-500", trend, trendUp }: StatCardProps) => {
+export const StatCard = ({ title, value, icon, color = "purple-500", trend, trendUp }: StatCardProps) => {
+  const iconNode = React.isValidElement(icon)
+    ? icon
+    : React.createElement(icon as React.ElementType, { className: "w-5 h-5" })
   return (
     <Card padded={false}>
       <div className="p-6">
@@ -245,7 +220,7 @@ export const StatCard = ({ title, value, icon: Icon, color = "purple-500", trend
             <h3 className="text-3xl font-bold text-slate-50 mt-1">{value}</h3>
           </div>
           <div className={"w-10 h-10 rounded-lg bg-" + color + "/10 text-" + color + " flex items-center justify-center"}>
-            <Icon className="w-5 h-5" />
+            {iconNode}
           </div>
         </div>
         {trend && (
@@ -330,7 +305,7 @@ export interface ClipSegmentProps {
   score?: number
 }
 
-export const ClipSegment = ({ start, end, crop, selected, onSelect, score }: ClipSegmentProps) => {
+export const ClipSegment = ({ start, end, selected, onSelect, score }: ClipSegmentProps) => {
   const width = Math.max(end - start, 5)
   const color = score && score > 70 ? "purple-500" : score && score > 40 ? "blue-500" : "slate-500"
   return (
@@ -352,27 +327,42 @@ export const ClipSegment = ({ start, end, crop, selected, onSelect, score }: Cli
 // ============================================
 // Toggle
 // ============================================
-export interface ToggleProps extends React.InputHTMLAttributes<HTMLInputElement> {
+export interface ToggleProps {
   label?: string
   description?: string
-  checked?: boolean
-  onChange?: (checked: boolean) => void
+  checked: boolean
+  onChange: (checked: boolean) => void
+  disabled?: boolean
+  className?: string
 }
 
-export const Toggle = ({ label, description, className = "", ...props }: ToggleProps) => {
+export const Toggle = ({ label, description, checked, onChange, disabled, className = "" }: ToggleProps) => {
   return (
     <div className={"flex items-center gap-4 mb-3 " + className}>
-      <div className="relative inline-flex w-11 h-6 bg-slate-700 rounded-full peer cursor-pointer transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        aria-label={label}
+        disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={
+          "relative inline-flex shrink-0 w-11 h-6 rounded-full transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-purple-500 disabled:opacity-50 " +
+          (checked ? "bg-purple-600" : "bg-slate-700")
+        }
+      >
         <span
-          className="pointer-events-none block w-5 h-5 rounded-full bg-white shadow ring-0 transition-transform duration-200 peer-checked:translate-x-5"
           aria-hidden="true"
+          className={
+            "pointer-events-none absolute top-0.5 left-0.5 block w-5 h-5 rounded-full bg-white shadow transition-transform duration-200 " +
+            (checked ? "translate-x-5" : "translate-x-0")
+          }
         />
-      </div>
+      </button>
       <div>
-        <label className="text-sm font-medium text-slate-200">{label}</label>
+        {label && <span className="text-sm font-medium text-slate-200">{label}</span>}
         {description && <p className="text-xs text-slate-500">{description}</p>}
       </div>
-      <input type="checkbox" className="peer sr-only" {...props} />
     </div>
   )
 }
@@ -421,76 +411,28 @@ export interface VideoPlayerProps {
   src: string
   onTimeUpdate?: (time: number) => void
   onDurationChange?: (duration: number) => void
-  currentTime?: number
-  duration?: number
-  isPlaying?: boolean
-  onPlayPause?: () => void
-  onSeek?: (time: number) => void
+  className?: string
 }
 
-export const VideoPlayer = ({
-  src,
-  onTimeUpdate,
-  onDurationChange,
-  currentTime,
-  duration,
-  isPlaying,
-  onPlayPause,
-  onSeek,
-}: VideoPlayerProps) => {
-  const videoRef = React.useRef<HTMLVideoElement>(null)
-
-  const handleTimeUpdate = () => {
-    if (videoRef.current) {
-      onTimeUpdate?.(videoRef.current.currentTime)
-    }
-  }
-
-  const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = parseFloat(e.target.value)
-    if (videoRef.current && duration) {
-      videoRef.current.currentTime = (value / 100) * duration
-      onSeek?.(videoRef.current.currentTime)
-    }
-  }
-
-  return (
-    <div className="bg-slate-900 rounded-xl overflow-hidden aspect-video relative group">
+/** HTML5 player with native controls. Pass a ref to control playback. */
+export const VideoPlayer = React.forwardRef<HTMLVideoElement, VideoPlayerProps>(
+  ({ src, onTimeUpdate, onDurationChange, className = "aspect-video" }, ref) => (
+    <div className={"bg-black rounded-xl overflow-hidden relative " + className}>
       <video
-        ref={videoRef}
-        className="w-full h-full object-cover"
+        ref={ref}
+        className="w-full h-full object-contain"
         src={src}
-        onTimeUpdate={handleTimeUpdate}
-        onDurationChange={(e) => onDurationChange?.(e.target.duration)}
-        controlsList="nodownload"
+        controls
+        preload="metadata"
+        onTimeUpdate={(e) => onTimeUpdate?.(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => onDurationChange?.(e.currentTarget.duration)}
       />
-      <div className="absolute inset-0 flex items-end bg-gradient-to-t from-slate-900/80 to-transparent p-4 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-        <div className="flex items-center gap-4 w-full">
-          <button
-            onClick={onPlayPause}
-            className="flex items-center gap-2 p-2 rounded-lg bg-black/60 hover:bg-black/80"
-          >
-            {isPlaying ? <Pause className="w-5 h-5 text-white" /> : <Play className="w-5 h-5 text-white" />}
-            <span className="text-xs font-medium text-white">{isPlaying ? "Pause" : "Play"}</span>
-          </button>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            value={currentTime && duration ? (currentTime / duration) * 100 : 0}
-            onChange={handleSeek}
-            className="flex-1 h-1 bg-slate-600 rounded-lg appearance-none cursor-pointer accent-purple-500"
-          />
-          <span className="text-xs text-slate-300 w-12 text-right">
-            {currentTime ? formatTime(currentTime) : "0:00"}
-          </span>
-        </div>
-      </div>
     </div>
   )
-}
+)
+VideoPlayer.displayName = "VideoPlayer"
 
-function formatTime(seconds: number): string {
+export function formatTime(seconds: number): string {
   const min = Math.floor(seconds / 60)
   const sec = Math.floor(seconds % 60)
   return min + ":" + (sec < 10 ? "0" : "") + sec
@@ -532,15 +474,23 @@ export const StatusBadge = ({ status }: StatusBadgeProps) => {
     completed: "bg-emerald-900/20 text-emerald-400 border border-emerald-500/20",
     failed: "bg-red-900/20 text-red-400 border border-red-500/20",
     cancelled: "bg-slate-900 text-slate-500 border border-slate-700",
+    queued: "bg-slate-900/50 text-slate-300 border border-slate-600",
+    uploaded: "bg-slate-900/50 text-slate-300 border border-slate-600",
+    processing: "bg-blue-900/20 text-blue-400 border border-blue-500/20 animate-pulse",
+    ready: "bg-emerald-900/20 text-emerald-400 border border-emerald-500/20",
+    approved: "bg-emerald-900/20 text-emerald-400 border border-emerald-500/20",
+    exported: "bg-purple-900/20 text-purple-300 border border-purple-500/20",
+    rejected: "bg-red-900/20 text-red-400 border border-red-500/20",
+    not_started: "bg-slate-900/50 text-slate-400 border border-slate-700",
   }
   return (
     <span
       className={
         "inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium border capitalize " +
-        (styles[status] || styles.secondary)
+        (styles[status] || styles.pending)
       }
     >
-      {status.charAt(0).toUpperCase() + status.slice(1)}
+      {(status.charAt(0).toUpperCase() + status.slice(1)).replace("_", " ")}
     </span>
   )
 }

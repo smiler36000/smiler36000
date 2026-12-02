@@ -1,27 +1,12 @@
-import React from "react"
 import { 
   Home,
   Menu, 
-  Search,
-  Users,
-  Clipboard,
   Settings as SettingsIcon,
-  LogOut,
   Sun,
-  Moon,
   Star,
   Sparkles,
-  Box,
-  File,
-  Play,
-  Pause,
-  Trash,
   Download,
   Upload as UploadIcon,
-  ArrowDown,
-  ArrowUp,
-  Eye,
-  ExternalLink
 } from "lucide-react"
 
 export const TopBar = () => {

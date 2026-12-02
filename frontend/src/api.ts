@@ -1,0 +1,219 @@
+// Typed client for the ClipPilot AI backend (proxied by Vite: /api -> :8000)
+
+export type AspectRatio = "9:16" | "1:1" | "16:9"
+export type Quality = "low" | "medium" | "high"
+export type ClipStatus = "pending" | "approved" | "rejected" | "exported"
+
+export interface JobStatus {
+  job_id: number
+  project_id: number
+  status: "pending" | "transcribing" | "analysing" | "completed" | "failed" | "cancelled"
+  progress: number
+  message: string | null
+}
+
+export interface VideoInfo {
+  id: number
+  filename: string
+  duration: number
+  file_size: number
+  mime_type: string | null
+}
+
+export interface Project {
+  id: number
+  name: string
+  description: string | null
+  status: string
+  created_at: string
+  updated_at: string
+  video_count: number
+  clip_count: number
+  total_duration: number
+  latest_job: Pick<JobStatus, "job_id" | "status" | "progress" | "message"> | null
+  videos?: VideoInfo[]
+  video?: VideoInfo | null
+}
+
+export interface Clip {
+  id: number
+  project_id: number
+  video_id: number
+  start_time: number
+  end_time: number
+  duration: number
+  title: string | null
+  score: number
+  status: ClipStatus
+  export_path: string | null
+  created_at: string
+  text: string
+  breakdown?: Record<string, number> | null
+  warning?: string
+}
+
+export interface ExportStatus {
+  export_id: number
+  clip_id: number
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "not_started"
+  progress: number
+  export_path: string | null
+  message: string | null
+  completed_at?: string | null
+}
+
+export interface Settings {
+  whisper_model: "tiny" | "base" | "small"
+  min_clip_duration: number
+  target_clip_duration: number
+  max_clip_duration: number
+  max_clips: number
+  aspect_ratio: AspectRatio
+  burn_subtitles: boolean
+  video_quality: Quality
+  info?: Record<string, string>
+}
+
+export interface UploadResult {
+  id: number
+  filename: string
+  file_size: number
+  duration: number
+  project_id: number
+  project_name: string
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(path, init)
+  } catch {
+    throw new ApiError(0, "Cannot reach the ClipPilot backend. Is it running on port 8000?")
+  }
+  const text = await res.text()
+  let data: any = null
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    /* non-JSON body */
+  }
+  if (!res.ok) {
+    const detail = data?.detail
+    const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d: any) => d.msg).join("; ") : `Request failed (${res.status})`
+    throw new ApiError(res.status, res.status === 502 || res.status === 504 ? "Cannot reach the ClipPilot backend. Is it running on port 8000?" : msg)
+  }
+  return data as T
+}
+
+const json = (method: string, body: unknown): RequestInit => ({
+  method,
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+})
+
+export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err))
+
+export const api = {
+  health: () => request<{ status: string }>("/api/health"),
+
+  listProjects: () => request<Project[]>("/api/projects"),
+  getProject: (id: number) => request<Project>(`/api/projects/${id}`),
+  deleteProject: (id: number) => request<{ message: string }>(`/api/projects/${id}`, { method: "DELETE" }),
+
+  /** Upload with progress (fetch can't report upload progress). */
+  upload: (file: File, projectId: number | null, onProgress?: (pct: number) => void) =>
+    new Promise<UploadResult>((resolve, reject) => {
+      const form = new FormData()
+      form.append("file", file)
+      if (projectId) form.append("project_id", String(projectId))
+      const xhr = new XMLHttpRequest()
+      xhr.open("POST", "/api/upload")
+      xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100))
+      xhr.onload = () => {
+        let data: any = null
+        try {
+          data = JSON.parse(xhr.responseText)
+        } catch {
+          /* ignore */
+        }
+        if (xhr.status >= 200 && xhr.status < 300) resolve(data)
+        else reject(new ApiError(xhr.status, data?.detail || `Upload failed (${xhr.status})`))
+      }
+      xhr.onerror = () => reject(new ApiError(0, "Upload failed: cannot reach the backend"))
+      xhr.send(form)
+    }),
+
+  startProcessing: (projectId: number) => request<JobStatus>(`/api/process/${projectId}`, { method: "POST" }),
+  jobStatus: (jobId: number) => request<JobStatus>(`/api/process/${jobId}/status`),
+  cancelJob: (jobId: number) => request<{ message: string }>(`/api/process/${jobId}/cancel`, { method: "POST" }),
+
+  listClips: (params: { project_id?: number; status?: ClipStatus } = {}) => {
+    const q = new URLSearchParams()
+    if (params.project_id != null) q.set("project_id", String(params.project_id))
+    if (params.status) q.set("status", params.status)
+    return request<Clip[]>(`/api/clips${q.toString() ? "?" + q : ""}`)
+  },
+  getClip: (id: number) => request<Clip>(`/api/clips/${id}`),
+  updateClip: (id: number, changes: Partial<Pick<Clip, "title" | "start_time" | "end_time" | "status">>) =>
+    request<Clip>(`/api/clips/${id}`, json("PUT", changes)),
+  deleteClip: (id: number) => request<{ message: string }>(`/api/clips/${id}`, { method: "DELETE" }),
+
+  startExport: (clipId: number, opts: { aspect_ratio?: AspectRatio; burn_subtitles?: boolean; video_quality?: Quality } = {}) =>
+    request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
+  exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
+  latestExport: (clipId: number) => request<ExportStatus>(`/api/exports/${clipId}`),
+  downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
+
+  videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
+
+  getSettings: () => request<Settings>("/api/settings"),
+  saveSettings: (changes: Partial<Settings>) => request<Settings>("/api/settings", json("PUT", changes)),
+}
+
+/** Poll `fn` every `ms` until `done` returns true. Returns a stop function. */
+export function poll<T>(fn: () => Promise<T>, onValue: (v: T) => void, done: (v: T) => boolean, onError: (e: unknown) => void, ms = 2000) {
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout>
+  const tick = async () => {
+    if (stopped) return
+    try {
+      const v = await fn()
+      if (stopped) return
+      onValue(v)
+      if (done(v)) return
+    } catch (e) {
+      if (stopped) return
+      onError(e)
+      return
+    }
+    timer = setTimeout(tick, ms)
+  }
+  tick()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}
+
+export const formatTime = (seconds: number | null | undefined) => {
+  if (!seconds || seconds < 0) return "0:00"
+  const m = Math.floor(seconds / 60)
+  const s = Math.floor(seconds % 60)
+  return `${m}:${s < 10 ? "0" : ""}${s}`
+}
+
+export const formatBytes = (bytes: number) => {
+  if (!bytes) return "0 B"
+  const k = 1024
+  const sizes = ["B", "KB", "MB", "GB"]
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1)
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
+}

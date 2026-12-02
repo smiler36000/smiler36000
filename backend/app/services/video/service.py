@@ -1,6 +1,7 @@
 """Video processing service for ClipPilot AI using FFmpeg.
 
-Handles video cutting, resizing, format conversion, and subtitle burning.
+Probing, audio extraction, cutting, and rendering (crop to aspect,
+captions, H.264 encode).
 All operations use FFmpeg subprocess execution for safety and efficiency.
 
 Uses configured FFmpeg/FFprobe paths from app.config to support local
@@ -12,10 +13,12 @@ import json
 import logging
 import os
 import subprocess
+import uuid
 from typing import Optional, Tuple, Dict, Any
 
 from app.database import SessionLocal, Clip, Video
-from app.config import FFMPEG_EXE, FFPROBE_EXE, EXPORTS_DIR
+from app.config import FFMPEG_EXE, FFPROBE_EXE, EXPORTS_DIR, TEMP_DIR
+from app.services.video.subtitles import build_ass
 
 logger = logging.getLogger(__name__)
 
@@ -59,7 +62,7 @@ class FFmpegError(RuntimeError):
     """Raised when an FFmpeg/FFprobe command fails."""
 
 
-def run_ffmpeg(args: list, timeout: int = 3600) -> None:
+def run_ffmpeg(args: list, timeout: int = 3600, cwd: Optional[str] = None) -> None:
     """Run FFmpeg with the given arguments. Raises FFmpegError on failure.
 
     Only the tail of stderr is kept, so long jobs don't hold large logs
@@ -73,6 +76,7 @@ def run_ffmpeg(args: list, timeout: int = 3600) -> None:
             stderr=subprocess.PIPE,
             timeout=timeout,
             creationflags=_NO_WINDOW,
+            cwd=cwd,
         )
     except subprocess.TimeoutExpired as e:
         raise FFmpegError(f"FFmpeg timed out after {timeout}s") from e
@@ -221,293 +225,136 @@ async def cut_video_segment(
         return False
 
 
-async def resize_video(
-    input_path: str,
-    output_path: str,
-    width: int,
-    height: int,
-    crop: bool = True,
-    timeout: int = 300,
-) -> bool:
-    """Resize/convert video using FFmpeg.
-
-    Args:
-        input_path: Path to input video
-        output_path: Path for output video
-        width: Target width
-        height: Target height
-        crop: Whether to crop (True) or add letterbox (False)
-        timeout: Timeout in seconds
-
-    Returns:
-        True if successful, False otherwise
-    """
-    if crop:
-        # Use intelligent center cropping for vertical conversion
-        # Filter: crop=width:height:x:y where x,y is center
-        cmd = [
-            _get_ffmpeg_exe(),
-            "-i",
-            input_path,
-            "-vf",
-            f"crop={width}:{height}:(iw-{width})/2:(ih-{height})/2",
-            "-c:v",
-            "libx264",
-            "-c:a",
-            "aac",
-            "-crf",
-            "23",
-            "-preset",
-            "fast",
-            "-y",
-            output_path,
-        ]
-    else:
-        # Resize with letterboxing
-        cmd = [
-            _get_ffmpeg_exe(),
-            "-i",
-            input_path,
-            "-vf",
-            f"scale={width}:{height}",
-            "-c:v",
-            "libx264",
-            "-c:a",
-            "aac",
-            "-crf",
-            "23",
-            "-preset",
-            "fast",
-            "-y",
-            output_path,
-        ]
-
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        return process.returncode == 0
-    except asyncio.TimeoutError:
-        process.kill()
-        logger.error("Video resize timed out")
-        return False
-    except Exception as e:
-        logger.error(f"Video resize error: {e}")
-        return False
+# ------------------------------------------------------------
+# Encoder selection
+# ------------------------------------------------------------
+# The bundled FFmpeg is an LGPL build without libx264, so we pick the best
+# H.264 encoder that actually works on this machine, testing each once.
+# Order: libx264 (if a GPL build is installed) > Intel Quick Sync >
+# NVIDIA > AMD > Windows Media Foundation > MPEG-4 Part 2 (last resort).
+_ENCODER_CANDIDATES = ["libx264", "h264_qsv", "h264_nvenc", "h264_amf", "h264_mf", "mpeg4"]
+_encoder_cache: Optional[str] = None
 
 
-async def add_subtitles(
-    video_path: str,
-    subtitle_text: str,
-    output_path: str,
-    font_size: int = 24,
-    position: str = "bottom",
-    background: bool = True,
-    highlight_words: bool = False,
-    timeout: int = 300,
-) -> bool:
-    """Burn subtitles into video using FFmpeg.
-
-    Args:
-        video_path: Path to input video
-        subtitle_text: Subtitle text to burn in
-        output_path: Path for output video with subtitles
-        font_size: Font size
-        position: Subtitle position (top, bottom, etc.)
-        background: Whether to add background rectangle
-        highlight_words: Whether to highlight important words
-        timeout: Timeout in seconds
-
-    Returns:
-        True if successful, False otherwise
-    """
-    # Build subtitle filter
-    # Using ASS format for better styling
-    escape_text = subtitle_text.replace("&", "\\&").replace("\\", "\\\\")
-
-    if background:
-        # Add background rectangle
-        vf = (
-            f"subtitles='{escape_text}':"
-            f"fontsize={font_size}:"
-            f"force_style='"
-            f"BorderStyle=1,"
-            f"Outline=2,"
-            f"Shadow=1,"
-            f"Alignment={_get_alignment(position)},"
-            f"BackColor=0x000000,"
-            f"TextColor=0xFFFFFF'"
-        )
-    else:
-        vf = (
-            f"subtitles='{escape_text}':"
-            f"fontsize={font_size}:"
-            f"force_style='"
-            f"Outline=2,"
-            f"Shadow=1,"
-            f"Alignment={_get_alignment(position)},"
-            f"TextColor=0xFFFFFF'"
-        )
-
-    cmd = [
-        _get_ffmpeg_exe(),
-        "-i",
-        video_path,
-        "-vf",
-        vf,
-        "-c:a",
-        "copy",
-        "-y",
-        output_path,
-    ]
-
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        return process.returncode == 0
-    except asyncio.TimeoutError:
-        process.kill()
-        logger.error("Subtitle burning timed out")
-        return False
-    except Exception as e:
-        logger.error(f"Subtitle burning error: {e}")
-        return False
-
-
-def _get_alignment(position: str) -> int:
-    """Get ASS alignment code for position."""
-    positions = {
-        "top": 8,
-        "bottom": 2,
-        "middle": 5,
-        "top-left": 7,
-        "bottom-left": 1,
-        "top-right": 9,
-        "bottom-right": 3,
-    }
-    return positions.get(position, 2)
-
-
-async def export_mp4(
-    input_path: str,
-    output_path: str,
-    resolution: Tuple[int, int] = (1080, 1920),
-    timeout: int = 300,
-) -> bool:
-    """Export video as MP4 with H.264 video and AAC audio.
-
-    Args:
-        input_path: Path to input video
-        output_path: Path for output MP4
-        resolution: Target resolution (width, height)
-        timeout: Timeout in seconds
-
-    Returns:
-        True if successful, False otherwise
-    """
-    width, height = resolution
-
-    cmd = [
-        _get_ffmpeg_exe(),
-        "-i",
-        input_path,
-        "-vf",
-        f"scale={width}:{height}",
-        "-c:v",
-        "libx264",
-        "-c:a",
-        "aac",
-        "-crf",
-        "23",
-        "-preset",
-        "fast",
-        "-y",
-        output_path,
-    ]
-
-    try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        return process.returncode == 0
-    except asyncio.TimeoutError:
-        process.kill()
-        logger.error("MP4 export timed out")
-        return False
-    except Exception as e:
-        logger.error(f"MP4 export error: {e}")
-        return False
-
-
-def process_clip(
-    video_path: str,
-    start_time: float,
-    end_time: float,
-    output_path: str,
-    with_subtitles: bool = False,
-    subtitle_text: str = "",
-) -> bool:
-    """Process a clip from a video file.
-
-    Extracts a video segment and optionally adds subtitles.
-
-    Args:
-        video_path: Path to the input video file
-        start_time: Start time in seconds
-        end_time: End time in seconds
-        output_path: Path for the output clip file
-        with_subtitles: Whether to burn in subtitles
-        subtitle_text: Subtitle text to burn in
-
-    Returns:
-        True if successful, False otherwise
-    """
-    # First, cut the video segment using FFmpeg copy mode (fast)
-    cut_success = asyncio.run(
-        cut_video_segment(
-            video_path,
-            start_time,
-            end_time,
-            output_path,
-        )
-    )
-    if not cut_success:
-        return False
-
-    # If subtitles are requested, burn them in
-    if with_subtitles and subtitle_text:
-        subtitle_success = asyncio.run(
-            add_subtitles(
-                output_path,
-                subtitle_text,
-                output_path,
-                font_size=24,
-                position="bottom",
-                background=True,
+def detect_encoder() -> str:
+    global _encoder_cache
+    if _encoder_cache:
+        return _encoder_cache
+    for enc in _ENCODER_CANDIDATES:
+        try:
+            run_ffmpeg(
+                ["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=0.4",
+                 "-vf", "format=nv12" if enc != "mpeg4" else "format=yuv420p",
+                 "-c:v", enc, "-f", "null", "-"],
+                timeout=30,
             )
-        )
-        return subtitle_success
+            _encoder_cache = enc
+            logger.info(f"Using video encoder: {enc}")
+            return enc
+        except FFmpegError:
+            continue
+    raise FFmpegError("No working video encoder found in this FFmpeg build")
 
-    return True
+
+# quality -> encoder arguments
+def _encoder_args(enc: str, quality: str, height: int) -> list:
+    # Bitrates for encoders without a constant-quality mode (scaled to height)
+    mbps = {"low": 3, "medium": 6, "high": 10}[quality] * (height / 1920 if height < 1920 else 1)
+    if enc == "libx264":
+        crf = {"low": 28, "medium": 23, "high": 19}[quality]
+        return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf), "-pix_fmt", "yuv420p"]
+    if enc == "h264_qsv":
+        q = {"low": 30, "medium": 25, "high": 21}[quality]
+        return ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", str(q)]
+    if enc == "h264_nvenc":
+        cq = {"low": 30, "medium": 25, "high": 21}[quality]
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", str(cq), "-b:v", "0"]
+    if enc == "mpeg4":
+        return ["-c:v", "mpeg4", "-q:v", str({"low": 8, "medium": 5, "high": 3}[quality])]
+    # h264_amf / h264_mf: bitrate mode
+    return ["-c:v", enc, "-b:v", f"{mbps:.1f}M"]
 
 
-def export_clip(clip_id: int) -> str:
-    """Export a clip from the database to EXPORTS_DIR as MP4.
+ASPECT_SIZES = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 
-    Phase 1: stream-copy cut of the source video (no reframing,
-    no subtitles; start snaps to the nearest keyframe).
-    Returns the output path. Raises on failure.
-    """
+
+def _crop_scale_filter(aspect: str, out_w: int, out_h: int) -> str:
+    """Centre-crop to the target aspect ratio, then scale. Never distorts."""
+    num, den = (int(x) for x in aspect.split(":"))
+    # crop width = min(iw, ih*num/den), crop height = min(ih, iw*den/num)
+    return (
+        f"crop='min(iw,ih*{num}/{den})':'min(ih,iw*{den}/{num})',"
+        f"scale={out_w}:{out_h}:flags=lanczos,setsar=1"
+    )
+
+
+def render_clip(
+    video_path: str,
+    start: float,
+    end: float,
+    output_path: str,
+    aspect: str = "9:16",
+    quality: str = "medium",
+    ass_text: Optional[str] = None,
+    work_dir: Optional[str] = None,
+    timeout: int = 1800,
+) -> str:
+    """Frame-accurate render of [start, end]: crop to aspect, scale,
+    optionally burn captions, encode H.264 (or best available) + AAC."""
+    if end <= start:
+        raise ValueError("end must be greater than start")
+    out_w, out_h = ASPECT_SIZES[aspect]
+    enc = detect_encoder()
+
+    vf = _crop_scale_filter(aspect, out_w, out_h)
+    ass_name = None
+    if ass_text:
+        # Run FFmpeg inside work_dir and refer to the .ass file by a plain
+        # relative name: avoids filter-escaping problems with Windows paths
+        # (drive colons, spaces in "CLIP PLOTAI").
+        ass_name = f"subs_{uuid.uuid4().hex}.ass"
+        with open(os.path.join(work_dir, ass_name), "w", encoding="utf-8") as f:
+            f.write(ass_text)
+        vf += f",subtitles={ass_name}"
+    vf += ",format=yuv420p" if enc in ("libx264", "mpeg4") else ",format=nv12"
+
+    args = [
+        "-ss", f"{start:.3f}", "-i", os.path.abspath(video_path),
+        "-t", f"{end - start:.3f}",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", vf,
+        "-filter_threads", "2",
+        *_encoder_args(enc, quality, out_h),
+        "-r", "30",
+        "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+        "-movflags", "+faststart",
+        os.path.abspath(output_path),
+    ]
+    try:
+        run_ffmpeg(args, timeout=timeout, cwd=work_dir)
+    finally:
+        if ass_name:
+            try:
+                os.remove(os.path.join(work_dir, ass_name))
+            except OSError:
+                pass
+    return output_path
+
+
+def _safe_name(text: str, limit: int = 50) -> str:
+    keep = "".join(c if c.isalnum() or c in " -_" else " " for c in (text or ""))
+    return "_".join(keep.split())[:limit] or "clip"
+
+
+def export_clip(
+    clip_id: int,
+    aspect: str = "9:16",
+    burn_subtitles: bool = True,
+    quality: str = "medium",
+) -> str:
+    """Render a clip from the database into EXPORTS_DIR. Returns the path."""
+    from app.database import Transcript  # local import: avoid cycles
+
     db = SessionLocal()
     try:
         clip = db.get(Clip, clip_id)
@@ -516,8 +363,20 @@ def export_clip(clip_id: int) -> str:
         video = db.get(Video, clip.video_id)
         if video is None or not os.path.isfile(video.storage_path):
             raise FileNotFoundError(f"Source video for clip {clip_id} is missing")
-        output_path = str(EXPORTS_DIR / f"clip_{clip.id}.mp4")
-        cut_segment(video.storage_path, clip.start_time, clip.end_time, output_path)
+
+        ass_text = None
+        if burn_subtitles:
+            t = db.query(Transcript).filter(Transcript.video_id == video.id).first()
+            if t is not None:
+                w, h = ASPECT_SIZES[aspect]
+                ass_text = build_ass(clip.start_time, clip.end_time, w, h,
+                                     words=t.word_timestamps, segments=t.segments)
+
+        EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}.mp4"
+        output_path = str(EXPORTS_DIR / name)
+        render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
+                    aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR))
         return output_path
     finally:
         db.close()

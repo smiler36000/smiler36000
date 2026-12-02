@@ -2,6 +2,27 @@
 
 A local, AI-powered video clipping platform that automatically discovers interesting moments in long-form videos and converts them into short-form clips.
 
+## ▶️ Quick start (current, tested 2026-12-01)
+
+```powershell
+& "D:\CLIP PLOTAI\ClipPilot AI\start.ps1"
+```
+
+This opens the backend (port 8000) and the frontend (port 5173) in two windows, then opens http://localhost:5173.
+
+To start them by hand instead:
+
+```powershell
+cd "D:\CLIP PLOTAI\ClipPilot AI\backend"; .\venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
+cd "D:\CLIP PLOTAI\ClipPilot AI\frontend"; npm run dev
+```
+
+- Use `python.exe -m uvicorn`, not `uvicorn.exe`: the venv was created at an older folder path, so its `.exe` launchers are broken.
+- Paths are configured in `.env` (see `.env.example`). By default, data lives in `..\ClipPilotData` (uploads, temp, exports, models).
+- The first analysis downloads the Whisper `tiny` model (~75 MB) into `ClipPilotData\models`.
+- Video encoding uses the best H.264 encoder that works on this PC (`h264_qsv` here). The bundled FFmpeg is an LGPL build without libx264.
+- API docs are at http://127.0.0.1:8000/docs. The older sections below describe the original setup and are partly out of date.
+
 ## ⚠️ Important: Paid APIs Not Required
 
 ClipPilot AI runs entirely locally. No API keys, no cloud subscriptions, no external AI services required.

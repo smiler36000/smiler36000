@@ -134,14 +134,17 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
                 raise HTTPException(status_code=409, detail="An export for this project is still running")
             files_to_remove.append(e.export_path)
             db.delete(e)
+    db.flush()  # exports before clips
     for c in clips:
         files_to_remove += [c.export_path, c.thumbnail_path, c.subtitle_path]
         db.delete(c)
     db.query(Transcript).filter(Transcript.project_id == project_id).delete()
     db.query(ProcessingJob).filter(ProcessingJob.project_id == project_id).delete()
+    db.flush()  # clips/exports must be gone before their videos
     for v in db.query(Video).filter(Video.project_id == project_id).all():
         files_to_remove.append(v.storage_path)
         db.delete(v)
+    db.flush()  # no ORM relationships are declared, so order deletes explicitly
     db.delete(project)
     db.commit()
 

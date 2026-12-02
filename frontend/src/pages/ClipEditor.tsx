@@ -1,30 +1,6 @@
-import React, {useState, useEffect, useRef} from "react"
+import { useEffect, useRef, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
-import {
-  Play,
-  Pause,
-  Download,
-  Upload as UploadIcon,
-  Edit2 as Edit,
-  Settings as SettingsIcon,
-  Sparkles,
-  Eye,
-  EyeOff,
-  ChevronLeft,
-  Maximize2 as Maximize,
-  Minimize2 as Minimize,
-  ArrowLeft,
-  Crop,
-  Hash,
-  Trash2 as Trash,
-  Send,
-  Mic,
-  Volume2 as Volume,
-  Clock,
-  CheckCircle2 as CheckCircle,
-  AlertCircle,
-  Loader2 as Loader,
-} from "lucide-react"
+import { ArrowLeft, Download, Save, Play, Scissors, AlertCircle, CheckCircle2 } from "lucide-react"
 import {
   Button,
   Card,
@@ -32,450 +8,345 @@ import {
   CardTitle,
   CardDescription,
   CardContent,
-  SectionTitle,
-  EmptyState,
-  Skeleton,
-  SkeletonText,
-  ProgressBar,
-  StatusBadge,
+  Toggle,
   VideoPlayer,
+  ProgressBar,
+  Badge,
+  StatusBadge,
+  SkeletonText,
 } from "../components/ui"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type Clip, type ExportStatus, type Project, type Quality } from "../api"
 
-interface Clip {
-  id: string
-  project_id: number
-  start_time: number
-  end_time: number
-  duration: number
-  title: string
-  score: number
-  status: string
-  thumbnail_path?: string | null
-  subtitle_path?: string | null
-  export_path?: string | null
-}
-
-interface Project {
-  id: number
-  name: string
-  status: string
-  video: {
-    filename: string
-    duration: number
-  } | null
-}
+const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
+  { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
+  { value: "1:1", text: "Square", box: "w-7 h-7" },
+  { value: "16:9", text: "Landscape", box: "w-9 h-6" },
+]
 
 export const ClipEditor = () => {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const projectId = parseInt(searchParams.get("project") || "0")
   const clipId = parseInt(searchParams.get("clip") || "0")
 
   const [clip, setClip] = useState<Clip | null>(null)
   const [project, setProject] = useState<Project | null>(null)
-  const [videoUrl, setVideoUrl] = useState<string | null>(null)
-  const [currentTime, setCurrentTime] = useState(0)
-  const [duration, setDuration] = useState(0)
-  const [isPlaying, setIsPlaying] = useState(false)
-  const [exportProgress, setExportProgress] = useState(0)
-  const [isExporting, setIsExporting] = useState(false)
-  const [aspectRatio, setAspectRatio] = useState<"9:16" | "16:9" | "1:1">("9:16")
-  const [burnSubtitles, setBurnSubtitles] = useState(true)
-  const [videoRef, setVideoRef] = useState<HTMLVideoElement | null>(null)
+  const [title, setTitle] = useState("")
+  const [start, setStart] = useState(0)
+  const [end, setEnd] = useState(0)
+  const [now, setNow] = useState(0)
+  const [aspect, setAspect] = useState<AspectRatio>("9:16")
+  const [subtitles, setSubtitles] = useState(true)
+  const [quality, setQuality] = useState<Quality>("medium")
+  const [saving, setSaving] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [exp, setExp] = useState<ExportStatus | null>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const stopAt = useRef<number | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    // Fetch clip data
-    Promise.all([
-      fetch(`/api/clips/${clipId}`, { credentials: "include" }).then((r) => r.json()),
-      fetch(`/api/projects/${projectId}`, { credentials: "include" }).then((r) => r.json()),
-    ])
-      .then(([clipRes, projectRes]) => {
-        if (!cancelled) {
-          const clipData: any = clipRes.clips?.[0] || clipRes
-          const projectData: any = projectRes
-          setClip({
-            id: clipData.id,
-            project_id: clipData.project_id,
-            start_time: clipData.start_time,
-            end_time: clipData.end_time,
-            duration: clipData.duration,
-            title: clipData.title || "",
-            score: clipData.score || 0,
-            status: clipData.status,
-            thumbnail_path: clipData.thumbnail_path,
-            subtitle_path: clipData.subtitle_path,
-            export_path: clipData.export_path,
-          })
-          setProject({
-            id: projectData.id,
-            name: projectData.name,
-            status: projectData.status,
-            video: projectData.video,
-          })
-          setVideoUrl(projectData.video?.filename || "")
-        }
-      })
-      .catch((err) => console.error("Failed to load clip:", err))
-    return () => { cancelled = true }
-  }, [projectId, clipId])
+    if (!clipId) return
+    ;(async () => {
+      try {
+        const c = await api.getClip(clipId)
+        const [p, s, last] = await Promise.all([api.getProject(c.project_id), api.getSettings(), api.latestExport(clipId)])
+        setClip(c)
+        setProject(p)
+        setTitle(c.title || "")
+        setStart(c.start_time)
+        setEnd(c.end_time)
+        setAspect(s.aspect_ratio)
+        setSubtitles(s.burn_subtitles)
+        setQuality(s.video_quality)
+        if (last.status !== "not_started") setExp(last)
+      } catch (e) {
+        setError(errorMessage(e))
+      }
+    })()
+  }, [clipId])
 
-  const handleTimeUpdate = (time: number) => {
-    setCurrentTime(time)
-  }
+  // Follow a running export
+  const runningExport = exp && (exp.status === "pending" || exp.status === "processing") ? exp.export_id : null
+  useEffect(() => {
+    if (!runningExport) return
+    return poll(
+      () => api.exportStatus(runningExport),
+      setExp,
+      (s) => s.status !== "pending" && s.status !== "processing",
+      (e) => setError(errorMessage(e)),
+    )
+  }, [runningExport])
 
-  const handleDurationChange = (dur: number) => {
-    setDuration(dur)
-  }
+  const dirty = clip != null && (title !== (clip.title || "") || start !== clip.start_time || end !== clip.end_time)
 
-  const handlePlayPause = () => {
-    setIsPlaying((prev) => !prev)
-    if (videoRef.current) {
-      if (prev) videoRef.current.pause()
-      else videoRef.current.play()
-    }
-  }
-
-  const handleSeek = (time: number) => {
-    setCurrentTime(time)
-    if (videoRef.current && duration) {
-      videoRef.current.currentTime = time
-    }
-  }
-
-  const handleExport = async () => {
-    setIsExporting(true)
-    setExportProgress(0)
-
+  const save = async (): Promise<boolean> => {
+    if (!clip) return false
+    setSaving(true)
+    setError(null)
     try {
-      const response = await fetch(`/api/clips/${clipId}/export`, {
-        method: "POST",
-        credentials: "include",
-      })
-
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        throw new Error(errorData.detail || "Export failed")
-      }
-
-      const result = await response.json()
-      setExportProgress(0)
-
-      if (response.ok && result.export_id) {
-        const checkExport = async () => {
-          const statusRes = await fetch(`/api/exports/${result.export_id}/status`, {
-            credentials: "include",
-          })
-          const statusData = await statusRes.json()
-
-          setExportProgress(statusData.progress || 0)
-
-          if (statusData.status === "completed") {
-            setIsExporting(false)
-          } else if (statusData.status === "failed") {
-            setIsExporting(false)
-          } else {
-            setTimeout(checkExport, 2000)
-          }
-        }
-        checkExport(result.export_id)
-      } else {
-        setIsExporting(false)
-      }
-    } catch (err) {
-      console.error("Export error:", err)
-      setIsExporting(false)
+      const updated = await api.updateClip(clip.id, { title, start_time: start, end_time: end })
+      setClip({ ...clip, ...updated })
+      setNotice(updated.warning || "Saved")
+      return true
+    } catch (e) {
+      setError(errorMessage(e))
+      return false
+    } finally {
+      setSaving(false)
     }
   }
 
-  const handleTimeChange = (field: "start_time" | "end_time", value: number) => {
-    setClip((prev) => ({ ...prev, [field]: value }))
+  const doExport = async () => {
+    if (!clip) return
+    if (dirty && !(await save())) return
+    setError(null)
+    try {
+      setExp(await api.startExport(clip.id, { aspect_ratio: aspect, burn_subtitles: subtitles, video_quality: quality }))
+    } catch (e) {
+      setError(errorMessage(e))
+    }
   }
 
-  if (!clip || !project) {
+  const playRange = () => {
+    const v = videoRef.current
+    if (!v) return
+    stopAt.current = end
+    v.currentTime = start
+    v.play().catch(() => undefined)
+  }
+
+  const onTime = (t: number) => {
+    setNow(t)
+    if (stopAt.current != null && t >= stopAt.current) {
+      videoRef.current?.pause()
+      stopAt.current = null
+    }
+  }
+
+  const videoDuration = project?.video?.duration || Infinity
+  const nudge = (which: "start" | "end", delta: number) => {
+    if (which === "start") setStart((s) => Math.max(0, Math.min(+(s + delta).toFixed(2), end - 1)))
+    else setEnd((e) => Math.min(videoDuration, Math.max(+(e + delta).toFixed(2), start + 1)))
+  }
+
+  if (!clipId) {
     return (
-      <div className="min-h-screen bg-[#0f172a] text-slate-50">
-        <div className="flex items-center justify-center h-full">
-          <div className="flex flex-col items-center gap-4">
-            <Skeleton className="w-24 h-24 rounded-full" />
-            <h2 className="text-xl font-bold text-slate-50">Loading Clip Editor...</h2>
-            <p className="text-sm text-slate-400">Preparing your clip for editing</p>
-          </div>
-        </div>
+      <div className="text-slate-50">
+        <h1 className="text-3xl font-bold">Clip Editor</h1>
+        <p className="text-slate-400 mt-2">Open a clip from the AI Clip Finder to edit it.</p>
+        <Button className="mt-6" onClick={() => navigate("/clip-finder")}>
+          Go to Clip Finder
+        </Button>
       </div>
     )
   }
 
-  return (
-    <div className="min-h-screen bg-[#0f172a] text-slate-50">
-      <div className="pb-8">
-        {/* Header */}
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6 mb-8">
-          <div className="flex-1">
-            <h1 className="text-3xl font-bold text-slate-50 tracking-tight">Clip Editor</h1>
-            <p className="text-slate-400 mt-1">
-              {project.name} &bull; {clip.duration}s &bull; {clip.score ? `Score: ${clip.score}/100` : ""}
-            </p>
-          </div>
-          <div className="flex items-end gap-3">
-            <Button
-              leftIcon={<ArrowLeft className="w-4 h-4" />}
-              onClick={() => navigate("/clip-finder")}
-              variant="outline"
-            >
-              Back to Clip Finder
-            </Button>
-            <Button
-              leftIcon={<Download className="w-4 h-4" />}
-              onClick={handleExport}
-              disabled={isExporting}
-              variant="primary"
-              className="w-auto"
-            >
-              {isExporting ? "Exporting..." : "Export Clip"}
-            </Button>
-          </div>
-        </div>
+  if (!clip || !project) {
+    return (
+      <div className="text-slate-50 max-w-xl">
+        {error ? <p className="text-red-400">{error}</p> : <SkeletonText lines={4} />}
+      </div>
+    )
+  }
 
-        <div className="max-w-[1400px] mx-auto px-6">
-          {/* Video Preview */}
+  const exporting = exp && (exp.status === "pending" || exp.status === "processing")
+  const timeInput = (value: number, set: (v: number) => void) => (
+    <input
+      type="number"
+      value={value}
+      step="0.1"
+      min={0}
+      onChange={(e) => set(parseFloat(e.target.value) || 0)}
+      className="w-full bg-slate-800 border border-slate-600 rounded px-3 py-2 text-slate-100 text-sm focus:ring-2 focus:ring-purple-500 outline-none"
+    />
+  )
+
+  return (
+    <div className="text-slate-50 pb-8">
+      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6 mb-6">
+        <div className="flex-1 min-w-0">
+          <h1 className="text-3xl font-bold tracking-tight">Clip Editor</h1>
+          <p className="text-slate-400 mt-1 truncate">
+            {project.name} · {Math.round(end - start)}s · score {Math.round(clip.score)}/100
+          </p>
+        </div>
+        <div className="flex gap-3">
+          <Button leftIcon={<ArrowLeft className="w-4 h-4" />} onClick={() => navigate(`/clip-finder?project=${project.id}`)} variant="outline">
+            Back
+          </Button>
+          <Button leftIcon={<Save className="w-4 h-4" />} onClick={save} disabled={!dirty || saving} isLoading={saving} variant="secondary">
+            Save
+          </Button>
+          <Button leftIcon={<Download className="w-4 h-4" />} onClick={doExport} disabled={!!exporting || clip.status === "rejected"}>
+            {exporting ? "Exporting…" : "Export Clip"}
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300 flex gap-3">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          {error}
+        </div>
+      )}
+      {notice && !error && <div className="mb-6 p-3 rounded-xl border border-emerald-500/30 bg-emerald-900/20 text-sm text-emerald-300">{notice}</div>}
+      {clip.status === "rejected" && <p className="mb-4 text-sm text-amber-400">This clip is rejected. Approve it in the Clip Finder to export it.</p>}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        <div className="xl:col-span-2 space-y-6">
           <Card>
             <CardHeader>
-              <CardTitle>Video Preview</CardTitle>
-              <CardDescription>
-                Preview and adjust your clip boundaries
-              </CardDescription>
+              <CardTitle>Preview & Trim</CardTitle>
+              <CardDescription>Play the clip, then set its start and end from the playhead or by typing</CardDescription>
             </CardHeader>
             <CardContent>
-              <div className="relative aspect-video bg-slate-900 rounded-xl overflow-hidden flex items-center justify-center">
-                {videoUrl ? (
-                  <VideoPlayer
-                    src={`/api/clips/${clip.id}/preview`}
-                    currentTime={currentTime}
-                    duration={duration}
-                    isPlaying={isPlaying}
-                    onTimeUpdate={handleTimeUpdate}
-                    onDurationChange={handleDurationChange}
-                    onPlayPause={handlePlayPause}
-                    onSeek={handleSeek}
-                  />
-                ) : (
-                  <div className="flex flex-col items-center justify-center h-full text-slate-500">
-                    <Video className="w-12 h-12 mb-3" />
-                    <p className="text-sm">Video preview not available</p>
-                  </div>
-                )}
+              {project.video && <VideoPlayer ref={videoRef} src={api.videoUrl(clip.video_id)} onTimeUpdate={onTime} />}
+              <div className="flex flex-wrap items-center gap-2 mt-4">
+                <Button size="sm" leftIcon={<Play className="w-4 h-4" />} onClick={playRange}>
+                  Play clip
+                </Button>
+                <Button size="sm" variant="outline" leftIcon={<Scissors className="w-4 h-4" />} onClick={() => setStart(Math.min(+now.toFixed(2), end - 1))}>
+                  Set start here
+                </Button>
+                <Button size="sm" variant="outline" leftIcon={<Scissors className="w-4 h-4" />} onClick={() => setEnd(Math.max(+now.toFixed(2), start + 1))}>
+                  Set end here
+                </Button>
+                <span className="text-xs text-slate-500 ml-auto">Playhead {formatTime(now)} ({now.toFixed(1)}s)</span>
               </div>
-              <div className="mt-4 flex items-center gap-4">
-                <div className="flex-1">
-                  <label className="text-xs text-slate-400 mb-1 block">Start Time</label>
-                  <input
-                    type="number"
-                    value={clip.start_time}
-                    step="0.1"
-                    onChange={(e) => handleTimeChange("start_time", parseFloat(e.target.value))}
-                    className="w-full bg-slate-800 border border-slate-600 rounded px-3 py-2 text-slate-100 text-sm focus:ring-2 focus:ring-purple-500 outline-none"
-                  />
+              <div className="mt-4 grid grid-cols-3 gap-4">
+                <div>
+                  <label className="text-xs text-slate-400 mb-1 block">Start (s)</label>
+                  {timeInput(start, setStart)}
+                  <div className="flex gap-1 mt-1">
+                    {[-1, -0.5, 0.5, 1].map((d) => (
+                      <button key={d} onClick={() => nudge("start", d)} className="flex-1 text-[10px] py-1 rounded bg-slate-800 text-slate-400 hover:text-white">
+                        {d > 0 ? "+" : ""}
+                        {d}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex-1">
-                  <label className="text-xs text-slate-400 mb-1 block">End Time</label>
-                  <input
-                    type="number"
-                    value={clip.end_time}
-                    step="0.1"
-                    onChange={(e) => handleTimeChange("end_time", parseFloat(e.target.value))}
-                    className="w-full bg-slate-800 border border-slate-600 rounded px-3 py-2 text-slate-100 text-sm focus:ring-2 focus:ring-purple-500 outline-none"
-                  />
+                <div>
+                  <label className="text-xs text-slate-400 mb-1 block">End (s)</label>
+                  {timeInput(end, setEnd)}
+                  <div className="flex gap-1 mt-1">
+                    {[-1, -0.5, 0.5, 1].map((d) => (
+                      <button key={d} onClick={() => nudge("end", d)} className="flex-1 text-[10px] py-1 rounded bg-slate-800 text-slate-400 hover:text-white">
+                        {d > 0 ? "+" : ""}
+                        {d}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="flex-1">
+                <div>
                   <label className="text-xs text-slate-400 mb-1 block">Duration</label>
-                  <input
-                    type="number"
-                    value={clip.duration}
-                    step="0.1"
-                    readOnly
-                    className="w-full bg-slate-700 border border-slate-600 rounded px-3 py-2 text-slate-400 text-sm"
-                  />
+                  <div className="w-full bg-slate-700 border border-slate-600 rounded px-3 py-2 text-slate-300 text-sm">{(end - start).toFixed(1)}s</div>
                 </div>
+              </div>
+              <div className="mt-4">
+                <label className="text-xs text-slate-400 mb-1 block">Title</label>
+                <input
+                  value={title}
+                  maxLength={255}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-600 rounded px-3 py-2 text-slate-100 text-sm focus:ring-2 focus:ring-purple-500 outline-none"
+                />
               </div>
             </CardContent>
           </Card>
 
-          {/* Settings Panel */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2">
-              {/* Aspect Ratio */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Aspect Ratio</CardTitle>
-                  <CardDescription>
-                    Choose the output format for your clip
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-2 gap-3">
-                    {[ { label: "9:16", value: "9:16" as const, labelText: "Vertical" },
-                      { label: "16:9", value: "16:9" as const, labelText: "Landscape" },
-                      { label: "1:1", value: "1:1" as const, labelText: "Square" },
-                    ].map((ratio) => (
-                      <button
-                        key={ratio.value}
-                        onClick={() => setAspectRatio(ratio.value)}
-                        className={`flex flex-col items-center gap-2 p-3 rounded-lg border transition-all duration-200 ${
-                          aspectRatio === ratio.value
-                            ? "bg-purple-600/20 text-white border-purple-500"
-                            : "bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600 hover:text-white"
-                        }`}
-                      >
-                        <div className="w-12 h-12 rounded-md bg-slate-900 border border-slate-700 flex items-center justify-center mb-2">
-                          {ratio.value === "9:16" ? (
-                            <div className="w-6 h-9 bg-slate-700 rounded-sm border border-slate-600" />
-                          ) : ratio.value === "16:9" ? (
-                            <div className="w-9 h-6 bg-slate-700 rounded-sm border border-slate-600" />
-                          ) : (
-                            <div className="w-7 h-7 bg-slate-700 rounded border border-slate-600" />
-                          )}
-                        </div>
-                        <span className="text-sm font-medium">{ratio.label}</span>
-                        <span className="text-[10px] text-slate-500">{ratio.labelText}</span>
-                      </button>
+          <Card>
+            <CardHeader>
+              <CardTitle>Transcript</CardTitle>
+              <CardDescription>What is said in this clip (saved boundaries)</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <p className="text-sm text-slate-300 leading-relaxed">{clip.text || "No transcript for this range."}</p>
+              {clip.breakdown && (
+                <div className="flex flex-wrap gap-2 mt-4">
+                  {Object.entries(clip.breakdown)
+                    .filter(([, v]) => v > 0)
+                    .map(([k, v]) => (
+                      <Badge key={k} variant="secondary">
+                        {k} +{Math.round(v)}
+                      </Badge>
                     ))}
-                  </div>
-                </CardContent>
-              </Card>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
 
-              {/* Caption Settings */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Subtitles</CardTitle>
-                  <CardDescription>
-                    Add and customize captions for your clip
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    <Toggle
-                      label="Burn Captions Into Video"
-                      description="Permanently burn captions into the exported video"
-                    />
-                    <div className="pt-4 border-t border-slate-700">
-                      <label className="block text-sm font-medium text-slate-300 mb-1">
-                        Caption Font Size
-                      </label>
-                      <div className="flex gap-2">
-                        {[16, 20, 24, 28, 32].map((size) => (
-                          <button
-                            key={size}
-                            onClick={() => {}}
-                            className={`w-8 h-8 rounded-lg text-sm font-medium ${
-                              size === 24
-                                ? "bg-purple-600 text-white"
-                                : "bg-slate-800 text-slate-400 hover:text-white"
-                            }`}
-                          >
-                            {size}
-                          </button>
-                        ))}
-                      </div>
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Export Options</CardTitle>
+              <CardDescription>Centre-cropped to the chosen shape, rendered on D:</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="grid grid-cols-3 gap-2">
+                {RATIOS.map((r) => (
+                  <button
+                    key={r.value}
+                    onClick={() => setAspect(r.value)}
+                    title={r.text}
+                    className={
+                      "flex flex-col items-center gap-2 p-3 rounded-lg border transition-all " +
+                      (aspect === r.value ? "bg-purple-600/20 text-white border-purple-500" : "bg-slate-800 text-slate-300 border-slate-700 hover:border-slate-600")
+                    }
+                  >
+                    <div className="w-10 h-10 flex items-center justify-center">
+                      <div className={r.box + " bg-slate-700 rounded-sm border border-slate-500"} />
                     </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
+                    <span className="text-sm font-medium">{r.value}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-5">
+                <Toggle label="Burn in captions" description="Word-timed captions from the transcript" checked={subtitles} onChange={setSubtitles} />
+              </div>
+              <label className="block text-sm font-medium text-slate-300 mt-3 mb-1">Quality</label>
+              <select
+                value={quality}
+                onChange={(e) => setQuality(e.target.value as Quality)}
+                className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+              >
+                <option value="low">Low (smaller file)</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </CardContent>
+          </Card>
 
-            <div className="lg:col-span-1">
-              {/* Export Card */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Export</CardTitle>
-                  <CardDescription>
-                    Render your clip as a shareable MP4
-                  </CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    <Button
-                      leftIcon={<Download className="w-4 h-4" />}
-                      onClick={handleExport}
-                      disabled={isExporting}
-                      variant="primary"
-                      className="w-full py-3"
-                    >
-                      {isExporting ? <Loader className="w-4 h-4 mr-2 animate-spin" /> : null} {isExporting ? "Exporting..." : "Export MP4"}
-                    </Button>
-                    {isExporting && (
-                      <div className="space-y-2">
-                        <ProgressBar value={exportProgress} color="purple-600" />
-                        <p className="text-xs text-slate-400 text-center">
-                          Rendering your clip...
-                        </p>
-                      </div>
-                    )}
-                    {!isExporting && clip.export_path && (
-                      <div className="flex items-center justify-between p-3 rounded-lg bg-slate-800 border border-slate-600">
-                        <div>
-                          <p className="text-sm text-slate-100">Export Complete</p>
-                          <p className="text-xs text-slate-400">Ready to download</p>
-                        </div>
-                        <Button
-                          leftIcon={<Download className="w-3 h-3" />}
-                          onClick={() => {
-                            const link = document.createElement("a")
-                            link.href = clip.export_path!
-                            link.download = "clip.mp4"
-                            document.body.appendChild(link)
-                            link.click()
-                            document.body.removeChild(link)
-                          }}
-                          variant="outline"
-                          className="text-sm px-3 py-1.5"
-                        >
-                          Download MP4
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Clip Info */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Clip Information</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-slate-400">Score</span>
-                      <span className="text-sm font-medium text-slate-100">{clip.score}/100</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-slate-400">Duration</span>
-                      <span className="text-sm font-medium text-slate-100">{clip.duration}s</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-slate-400">Range</span>
-                      <span className="text-sm font-medium text-slate-100">
-                        {formatTime(clip.start_time)} - {formatTime(clip.end_time)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-slate-400">Status</span>
-                      <StatusBadge status={clip.status} />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
+          {exp && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Export</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-center gap-2 mb-3">
+                  <StatusBadge status={exp.status} />
+                </div>
+                {exporting && <ProgressBar value={exp.progress} />}
+                {exp.status === "completed" && (
+                  <>
+                    <p className="text-xs text-slate-400 break-all flex gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                      {exp.export_path}
+                    </p>
+                    <a href={api.downloadUrl(exp.export_id)} className="inline-flex mt-3">
+                      <Button leftIcon={<Download className="w-4 h-4" />} size="sm">
+                        Download MP4
+                      </Button>
+                    </a>
+                  </>
+                )}
+                {exp.status === "failed" && <p className="text-xs text-red-400 break-words">{exp.message}</p>}
+              </CardContent>
+            </Card>
+          )}
         </div>
       </div>
     </div>
   )
-}
-
-const formatTime = (seconds: number) => {
-  const min = Math.floor(seconds / 60)
-  const sec = Math.floor(seconds % 60)
-  return `${min}:${sec < 10 ? "0" : ""}${sec}`
 }

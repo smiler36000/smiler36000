@@ -126,6 +126,7 @@ def delete_clip(clip_id: int, db: Session = Depends(get_db)):
             raise HTTPException(status_code=409, detail="An export of this clip is still running")
         files.append(e.export_path)
         db.delete(e)
+    db.flush()  # exports must be deleted before the clip (foreign key)
     db.delete(clip)
     db.commit()
 

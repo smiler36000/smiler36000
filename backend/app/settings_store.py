@@ -1,0 +1,71 @@
+"""User settings, stored as JSON in ClipPilotData/settings.json (on D:).
+
+Every setting here is actually used by the backend:
+- whisper_model            -> transcription model size
+- min/target/max duration  -> clip detection window
+- max_clips                -> number of clips suggested per video
+- aspect_ratio             -> default export framing
+- burn_subtitles           -> default export captions
+- video_quality            -> export encoder quality
+"""
+
+import json
+import logging
+import threading
+from typing import Literal
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.config import CLIPPILOT_STORAGE
+
+logger = logging.getLogger(__name__)
+
+SETTINGS_PATH = CLIPPILOT_STORAGE / "settings.json"
+_lock = threading.Lock()
+
+AspectRatio = Literal["9:16", "1:1", "16:9"]
+Quality = Literal["low", "medium", "high"]
+
+
+class Settings(BaseModel):
+    whisper_model: Literal["tiny", "base", "small"] = "tiny"
+    min_clip_duration: int = Field(15, ge=5, le=120)
+    target_clip_duration: int = Field(30, ge=5, le=180)
+    max_clip_duration: int = Field(60, ge=10, le=180)
+    max_clips: int = Field(5, ge=1, le=20)
+    aspect_ratio: AspectRatio = "9:16"
+    burn_subtitles: bool = True
+    video_quality: Quality = "medium"
+
+    @model_validator(mode="after")
+    def _check_durations(self):
+        if not (self.min_clip_duration <= self.target_clip_duration <= self.max_clip_duration):
+            raise ValueError("Durations must satisfy min <= target <= max")
+        return self
+
+    def detection_config(self) -> dict:
+        return {
+            "min_clip_duration": self.min_clip_duration,
+            "default_target_duration": self.target_clip_duration,
+            "ideal_max_duration": min(self.target_clip_duration + 15, self.max_clip_duration),
+            "max_clip_duration": self.max_clip_duration,
+            "max_clips_per_video": self.max_clips,
+        }
+
+
+def load_settings() -> Settings:
+    with _lock:
+        if SETTINGS_PATH.is_file():
+            try:
+                return Settings(**json.loads(SETTINGS_PATH.read_text(encoding="utf-8")))
+            except Exception as e:
+                logger.warning(f"Ignoring invalid settings file ({e}); using defaults")
+        return Settings()
+
+
+def save_settings(new: Settings) -> Settings:
+    with _lock:
+        tmp = SETTINGS_PATH.with_suffix(".tmp")
+        tmp.write_text(new.model_dump_json(indent=2), encoding="utf-8")
+        tmp.replace(SETTINGS_PATH)
+    return new

@@ -1,29 +1,46 @@
 import React from "react"
-import { Link, useLocation, useNavigate } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import {
   Home,
-  LayoutDashboard,
   Upload,
   Download,
-  Film,
-  Crop,
-  Activity,
   Settings as SettingsIcon,
-  LogOut,
-  User,
   Sun,
   Sparkles,
-  Menu,
-  ChevronLeft,
-  Maximize2 as Maximize,
-  Minimize2 as Minimize,
-  ArrowLeft,
 } from "lucide-react"
 import { Button } from "./ui"
 
-export const TopBar = () => {
-  const [userMenuOpen, setUserMenuOpen] = React.useState(false)
+/** Polls /api/health so the user can see whether the backend is running. */
+const BackendStatus = () => {
+  const [state, setState] = React.useState<{ ok: boolean | null; busy: boolean }>({ ok: null, busy: false })
+  React.useEffect(() => {
+    let alive = true
+    const check = () =>
+      fetch("/api/health")
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((d) => alive && setState({ ok: true, busy: !!d.worker_busy }))
+        .catch(() => alive && setState({ ok: false, busy: false }))
+    check()
+    const t = setInterval(check, 5000)
+    return () => {
+      alive = false
+      clearInterval(t)
+    }
+  }, [])
+  const color = state.ok == null ? "bg-slate-500" : state.ok ? (state.busy ? "bg-amber-400 animate-pulse" : "bg-emerald-400") : "bg-red-500"
+  const text = state.ok == null ? "Connecting…" : state.ok ? (state.busy ? "Backend busy" : "Backend ready") : "Backend offline"
+  return (
+    <div
+      className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-300"
+      title={state.ok === false ? "Start it: backend\\venv\\Scripts\\python.exe -m uvicorn app.main:app --port 8000" : "Local backend on port 8000"}
+    >
+      <span className={"w-2 h-2 rounded-full " + color} />
+      <span className="font-medium">{text}</span>
+    </div>
+  )
+}
 
+export const TopBar = () => {
   return (
     <header className="bg-slate-900 border-b border-slate-700 sticky top-0 z-50">
       <div className="flex items-center justify-between px-6 py-3 h-16">
@@ -37,13 +54,7 @@ export const TopBar = () => {
 
         {/* Right: User & actions */}
         <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-xs text-slate-300 hover:bg-slate-700 transition-colors cursor-pointer hidden md:flex">
-            <Sun className="w-4 h-4 text-purple-400" />
-            <span className="font-medium">ClipPilot AI</span>
-          </div>
-          <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center cursor-pointer hover:bg-slate-600 transition-colors">
-            <User className="w-4 h-4 text-white" />
-          </div>
+          <BackendStatus />
         </div>
       </div>
     </header>
@@ -98,10 +109,9 @@ export const SidebarNav = () => {
 
       {/* Bottom: Shortcuts */}
       <div className="p-4 border-t border-slate-800">
-        <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-slate-800 border border-slate-700 cursor-pointer hover:bg-slate-700 transition-colors">
-          <SettingsIcon className="w-4 h-4 text-purple-400" />
-          <span className="text-sm font-medium text-slate-200">Settings</span>
-        </div>
+        <p className="px-3 text-[11px] leading-relaxed text-slate-500">
+          100% local: Whisper + FFmpeg on this PC. Files stay in ClipPilotData on D:.
+        </p>
       </div>
     </aside>
   )

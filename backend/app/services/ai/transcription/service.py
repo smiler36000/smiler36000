@@ -35,6 +35,22 @@ WHISPER_CPU_THREADS = max(1, (os.cpu_count() or 2) - 1)
 ProgressCallback = Callable[[float, str], None]
 
 
+def _load_wav_16k(path: str):
+    """Read a 16 kHz mono 16-bit WAV into float32 samples in [-1, 1].
+    (1 hour of audio is ~230 MB as float32.)"""
+    import wave
+    import numpy as np
+
+    with wave.open(path, "rb") as w:
+        if w.getframerate() != 16000 or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise RuntimeError("Unexpected audio format from FFmpeg (need 16 kHz mono 16-bit)")
+        raw = w.readframes(w.getnframes())
+    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+    del raw
+    audio /= 32768.0
+    return audio
+
+
 class TranscriptionCancelled(Exception):
     """Raised when the progress callback asks to stop."""
 
@@ -100,8 +116,12 @@ class TranscriptionService:
             report(0.02, "Loading speech model (the first run downloads it, ~75 MB)")
             model = self._get_model()
 
+            # Pass samples, not the path: faster-whisper's own decoder uses
+            # PyAV, whose current release rejects an argument faster-whisper
+            # 1.2.1 passes. FFmpeg already produced 16 kHz mono PCM.
+            audio = _load_wav_16k(audio_path)
             segments_iter, info = model.transcribe(
-                audio_path,
+                audio,
                 language=self.language,
                 beam_size=WHISPER_BEAM_SIZE,
                 vad_filter=True,
@@ -116,14 +136,14 @@ class TranscriptionService:
                 text = seg.text.strip()
                 if text:
                     segment_list.append(
-                        {"start": round(seg.start, 2), "end": round(seg.end, 2), "text": text}
+                        {"start": round(float(seg.start), 2), "end": round(float(seg.end), 2), "text": text}
                     )
                 for w in seg.words or []:
                     word_timestamps.append(
-                        {"word": w.word, "start": round(w.start, 2), "end": round(w.end, 2)}
+                        {"word": w.word, "start": round(float(w.start), 2), "end": round(float(w.end), 2)}
                     )
                 if total > 0:
-                    report(min(seg.end / total, 1.0), "Transcribing")
+                    report(min(float(seg.end) / total, 1.0), "Transcribing")
 
             result = {
                 "text": " ".join(s["text"] for s in segment_list),
@@ -144,6 +164,10 @@ class TranscriptionService:
                 pass
 
 
-def transcribe_video(video_path: str, progress: Optional[ProgressCallback] = None) -> Dict[str, Any]:
+def transcribe_video(
+    video_path: str,
+    progress: Optional[ProgressCallback] = None,
+    model_size: str = WHISPER_MODEL_SIZE,
+) -> Dict[str, Any]:
     """Module-level helper used by the processing pipeline."""
-    return TranscriptionService().transcribe(video_path, progress)
+    return TranscriptionService(model_size=model_size).transcribe(video_path, progress)
