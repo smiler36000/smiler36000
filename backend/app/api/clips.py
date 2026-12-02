@@ -22,9 +22,10 @@ router = APIRouter(tags=["clips"])
 ClipStatus = Literal["pending", "approved", "rejected", "exported"]
 
 
-def _transcript_segments(db: Session, video_id: int) -> list:
+def _transcript(db: Session, video_id: int) -> tuple:
+    """(segments, word_timestamps) for a video; empty lists if not transcribed."""
     t = db.query(Transcript).filter(Transcript.video_id == video_id).first()
-    return (t.segments or []) if t else []
+    return ((t.segments or []), (t.word_timestamps or [])) if t else ([], [])
 
 
 def clip_to_dict(db: Session, c: Clip, detail: bool = False) -> dict:
@@ -39,10 +40,11 @@ def clip_to_dict(db: Session, c: Clip, detail: bool = False) -> dict:
         "score": c.score,
         "status": c.status,
         "export_path": c.export_path,
+        "user_edited": bool(c.user_edited),
         "created_at": c.created_at,
     }
-    segments = _transcript_segments(db, c.video_id)
-    data["text"] = text_for_range(segments, c.start_time, c.end_time)
+    segments, words = _transcript(db, c.video_id)
+    data["text"] = text_for_range(segments, c.start_time, c.end_time, words=words)
     if detail:
         data["breakdown"] = ClipDetectionService().score_clip(
             {"start": c.start_time, "end": c.end_time, "text": data["text"]}, segments
@@ -97,11 +99,17 @@ def update_clip(clip_id: int, body: ClipUpdate, db: Session = Depends(get_db)):
             raise HTTPException(status_code=400, detail=f"end_time is past the end of the video ({video.duration:.1f}s)")
         if not (1 <= end - start <= MAX_CLIP_DURATION * 3):
             raise HTTPException(status_code=400, detail="Clip length must be between 1 s and 3 minutes")
-        clip.start_time, clip.end_time = round(start, 2), round(end, 2)
+        new_start, new_end = round(start, 2), round(end, 2)
+        if (new_start, new_end) != (clip.start_time, clip.end_time):
+            clip.user_edited = True  # re-analysis will keep this clip
+        clip.start_time, clip.end_time = new_start, new_end
         clip.duration = round(end - start, 2)
 
     if body.title is not None:
-        clip.title = body.title.strip()[:255]
+        new_title = body.title.strip()[:255]
+        if new_title != (clip.title or ""):
+            clip.user_edited = True
+        clip.title = new_title
     if body.status is not None:
         clip.status = body.status
 

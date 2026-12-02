@@ -9,6 +9,7 @@ from sqlalchemy import (
     Text,
     DateTime,
     Float,
+    Boolean,
     JSON,
     ForeignKey,
     func,
@@ -45,6 +46,11 @@ class Project(Base):
     video_count = Column(Integer, default=0, nullable=False)
     clip_count = Column(Integer, default=0, nullable=False)
     total_duration = Column(Float, default=0.0, nullable=False)
+    # Where the video came from (reference only; ClipPilot never downloads it)
+    source_type = Column(String(20), nullable=True)        # e.g. "youtube"
+    source_url = Column(String(500), nullable=True)
+    source_video_id = Column(String(32), nullable=True)
+    source_title = Column(String(300), nullable=True)
 
 
 class Video(Base):
@@ -111,6 +117,8 @@ class Clip(Base):
     thumbnail_path = Column(String(500), nullable=True)
     subtitle_path = Column(String(500), nullable=True)
     export_path = Column(String(500), nullable=True)
+    # True once the user changed the title or boundaries; re-analysis keeps it
+    user_edited = Column(Boolean, nullable=False, default=False, server_default="0")
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -162,3 +170,55 @@ def get_db() -> Iterator[Session]:
 def init_db():
     """Initialize database tables."""
     Base.metadata.create_all(bind=engine)
+    upgrade_schema()
+
+
+# Columns added after the first release. SQLite's create_all() never alters
+# existing tables, so add any that are missing. Additive only: no column is
+# ever dropped or changed, and existing rows keep their data.
+_ADDED_COLUMNS = {
+    "projects": {
+        "source_type": "VARCHAR(20)",
+        "source_url": "VARCHAR(500)",
+        "source_video_id": "VARCHAR(32)",
+        "source_title": "VARCHAR(300)",
+    },
+    "clips": {
+        "user_edited": "BOOLEAN NOT NULL DEFAULT 0",
+    },
+}
+
+
+def upgrade_schema() -> list:
+    """Add missing columns. Backs the database file up once before the
+    first change (database.db.bak-YYYYmmdd-HHMMSS, next to the DB on D:).
+    Returns the list of columns added."""
+    import logging
+    import shutil
+    import sqlite3
+    from datetime import datetime
+
+    missing = []
+    with engine.connect() as conn:
+        for table, cols in _ADDED_COLUMNS.items():
+            existing = {row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")}
+            missing += [(table, c, ddl) for c, ddl in cols.items() if c not in existing]
+    if not missing:
+        return []
+
+    if DATABASE_PATH.is_file():
+        backup = DATABASE_PATH.with_name(f"{DATABASE_PATH.name}.bak-{datetime.now():%Y%m%d-%H%M%S}")
+        # Consistent copy even in WAL mode (sqlite3 online backup API)
+        src = sqlite3.connect(str(DATABASE_PATH))
+        dst = sqlite3.connect(str(backup))
+        with dst:
+            src.backup(dst)
+        src.close()
+        dst.close()
+        logging.getLogger(__name__).info(f"Database backed up to {backup}")
+
+    with engine.begin() as conn:
+        for table, col, ddl in missing:
+            conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+    logging.getLogger(__name__).info(f"Database schema upgraded: {[f'{t}.{c}' for t, c, _ in missing]}")
+    return [f"{t}.{c}" for t, c, _ in missing]

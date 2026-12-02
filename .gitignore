@@ -37,3 +37,6 @@ exports/
 # SQLite write-ahead log files
 *.db-shm
 *.db-wal
+
+# Automatic database backups (made before schema upgrades)
+*.db.bak-*

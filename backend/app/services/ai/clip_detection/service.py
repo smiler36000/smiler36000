@@ -244,8 +244,23 @@ class ClipDetectionService:
             return first
         return first[:limit].rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
-    def detect_from_segments(self, segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Return up to max_clips_per_video non-overlapping clips, best first."""
+    def detect_from_segments(
+        self,
+        segments: List[Dict[str, Any]],
+        exclude: List[tuple] | None = None,
+        limit: int | None = None,
+    ) -> List[Dict[str, Any]]:
+        """Return up to `limit` (default max_clips_per_video) non-overlapping
+        clips, best first. `exclude` is a list of (start, end) ranges that
+        are already taken (e.g. clips the user kept); new clips won't
+        overlap them by more than max_overlap."""
+        if limit is None:
+            limit = self.config["max_clips_per_video"]
+        if limit <= 0:
+            return []
+        blocked = [
+            {"start_time": s, "end_time": e, "duration": e - s} for s, e in (exclude or []) if e > s
+        ]
         segments = [
             s for s in segments
             if s.get("text", "").strip() and s.get("end", 0) > s.get("start", 0)
@@ -275,22 +290,43 @@ class ClipDetectionService:
 
         selected: List[Dict[str, Any]] = []
         for cand in candidates:
-            if all(self._overlap_fraction(cand, s) <= self.config["max_overlap"] for s in selected):
+            if all(self._overlap_fraction(cand, s) <= self.config["max_overlap"] for s in selected + blocked):
                 selected.append(cand)
-                if len(selected) >= self.config["max_clips_per_video"]:
+                if len(selected) >= limit:
                     break
 
         logger.info(f"Clip detection: {len(candidates)} windows scored, {len(selected)} selected")
         return selected
 
 
-def detect_clips(segments: List[Dict[str, Any]], config: Dict[str, Any] | None = None) -> List[Dict[str, Any]]:
+def detect_clips(
+    segments: List[Dict[str, Any]],
+    config: Dict[str, Any] | None = None,
+    exclude: List[tuple] | None = None,
+    limit: int | None = None,
+) -> List[Dict[str, Any]]:
     """Module-level entry point used by the processing pipeline."""
-    return ClipDetectionService(config).detect_from_segments(segments)
+    return ClipDetectionService(config).detect_from_segments(segments, exclude=exclude, limit=limit)
 
 
-def text_for_range(segments: List[Dict[str, Any]], start: float, end: float) -> str:
-    """Transcript text of all segments overlapping [start, end]."""
+def text_for_range(
+    segments: List[Dict[str, Any]],
+    start: float,
+    end: float,
+    words: List[Dict[str, Any]] | None = None,
+) -> str:
+    """Transcript text spoken in [start, end].
+
+    With word timestamps, only words whose midpoint falls inside the range
+    are included, so trimmed clips show exactly what is said. Older
+    transcripts without word timings fall back to whole segments."""
+    if words:
+        inside = [
+            w.get("word", "") for w in words
+            if start <= (w.get("start", 0) + w.get("end", 0)) / 2 <= end
+        ]
+        # Whisper words carry their own leading spaces
+        return "".join(inside).strip()
     return " ".join(
         s.get("text", "").strip()
         for s in segments or []

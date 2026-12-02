@@ -10,15 +10,15 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.database import Base, engine
+from app.database import init_db
 from app.api import projects, upload, process, clips, exports, health, media, settings
 from app.services.pipeline import register_jobs, recover_interrupted_jobs
 from app.utils.job_manager import job_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
-# Create database tables
-Base.metadata.create_all(bind=engine)
+# Create database tables and add any columns introduced since the DB was made
+init_db()
 
 
 @asynccontextmanager
