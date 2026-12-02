@@ -87,6 +87,8 @@ class ProcessingJob(Base):
     # Recorded so processing-time estimates can learn from real runs
     whisper_model = Column(String(20), nullable=True)
     transcript_reused = Column(Boolean, nullable=False, default=False, server_default="0")
+    # Seconds spent on (optional) speaker detection; excluded from time estimates
+    speaker_seconds = Column(Float, nullable=True)
 
 
 class Transcript(Base):
@@ -105,6 +107,9 @@ class Transcript(Base):
     whisper_model = Column(String(20), nullable=True)
     # Loudness envelope {"hop": 0.25, "db": [...]} for clip detection
     audio_features = Column(JSON, nullable=True)
+    # Speaker detection (optional): [{"start", "end", "speaker"}] and run info
+    speaker_segments = Column(JSON, nullable=True)
+    speaker_info = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -211,10 +216,13 @@ _ADDED_COLUMNS = {
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",
         "transcript_reused": "BOOLEAN NOT NULL DEFAULT 0",
+        "speaker_seconds": "FLOAT",
     },
     "transcripts": {
         "whisper_model": "VARCHAR(20)",
         "audio_features": "JSON",
+        "speaker_segments": "JSON",
+        "speaker_info": "JSON",
     },
 }
 

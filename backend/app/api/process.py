@@ -9,10 +9,10 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.database import Clip, Export, ProcessingJob, Project, Video, get_db
+from app.database import Clip, Export, ProcessingJob, Project, Transcript, Video, get_db
 from app.api.projects import ACTIVE_JOB_STATES
 from app.services.estimate import estimate_analysis, queue_ahead
 from app.services.pipeline import process_options
@@ -30,8 +30,30 @@ class StartRequest(BaseModel):
     retranscribe: bool = False
     # None = use Settings; or a preset from settings_store.LENGTH_PRESETS
     length_preset: Optional[Literal["short", "medium", "long"]] = None
+    # Speaker detection (experimental): None = use Settings
+    detect_speakers: Optional[bool] = None
+    num_speakers: Optional[int] = Field(None, ge=1, le=8)       # None = detect automatically
 
 router = APIRouter(tags=["process"])
+
+
+def speaker_status(db, videos) -> dict:
+    """For the "Ready to analyse" screen: can speakers be detected, and was it done already?"""
+    from app.services.ai import speakers
+    from app.services.estimate import SPEAKER_RATE
+
+    infos = []
+    for v in videos:
+        t = db.query(Transcript).filter(Transcript.video_id == v.id).first()
+        infos.append(t.speaker_info if t is not None and t.speaker_segments is not None else None)
+    total = sum(v.duration or 0 for v in videos)
+    return {
+        "available": speakers.available(),
+        "default_on": load_settings().detect_speakers,
+        "done": all(i is not None for i in infos),
+        "found": [i.get("num_speakers") for i in infos if i],
+        "extra_seconds": round(total * SPEAKER_RATE),
+    }
 
 
 def job_to_dict(job: ProcessingJob) -> dict:
@@ -105,6 +127,7 @@ async def analysis_preview(project_id: int, retranscribe: bool = False, db: Sess
         "can_analyse": all(v["has_audio"] and v["file_ok"] for v in video_info) and active is None,
         "already_running_job": active.id if active else None,
         "estimate": estimate_analysis(db, project, videos, settings.whisper_model, retranscribe),
+        "speakers": speaker_status(db, videos),
         "queue_ahead": queue_ahead(db, exclude_project=project_id),
         "existing_clips": {"total": len(clips), "replaceable": replaceable, "kept": len(clips) - replaceable},
         "length_presets": {k: v["label"] for k, v in LENGTH_PRESETS.items()},
@@ -155,6 +178,10 @@ def start_processing(project_id: int, body: Optional[StartRequest] = None, db: S
     if body is not None and body.length_preset:
         preset = LENGTH_PRESETS[body.length_preset]
         opts["durations"] = {k: v for k, v in preset.items() if k != "label"}
+    if body is not None and body.detect_speakers is not None:
+        opts["detect_speakers"] = body.detect_speakers
+    if body is not None and body.num_speakers:
+        opts["num_speakers"] = body.num_speakers
     if opts:
         process_options[job.id] = opts
     job_manager.submit("process", job.id)

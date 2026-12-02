@@ -42,8 +42,13 @@ export const CaptionsPanel = ({
   const [busy, setBusy] = useState<"" | "preview" | "save" | "reset">("")
   const [preview, setPreview] = useState<{ url: string; seconds: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [speakerCount, setSpeakerCount] = useState(0)
 
   useEffect(() => {
+    api
+      .clipSpeakers(clipId)
+      .then((sp) => setSpeakerCount(sp.detected ? sp.count : 0))
+      .catch(() => setSpeakerCount(0))
     api
       .getCaptions(clipId)
       .then((c) => {
@@ -184,6 +189,15 @@ export const CaptionsPanel = ({
           <div className="mt-4 space-y-1">
             <Toggle label="Colour key words" description="Numbers and emphasis words get the accent colour" checked={options.highlight_keywords} onChange={(v) => set("highlight_keywords", v)} />
             <Toggle label="UPPER CASE" checked={options.uppercase || options.style === "bold"} onChange={(v) => set("uppercase", v)} disabled={options.style === "bold"} />
+            {speakerCount >= 2 && (
+              <Toggle
+                label="Colour by speaker"
+                description={options.style === "bold" ? "Not used with the Bold style" : `${speakerCount} speakers in this clip: each gets its own colour (from speaker detection)`}
+                checked={!!options.speaker_colors}
+                onChange={(v) => set("speaker_colors", v)}
+                disabled={options.style === "bold"}
+              />
+            )}
           </div>
 
           <div className="mt-2 flex flex-wrap gap-2">

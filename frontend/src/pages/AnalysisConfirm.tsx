@@ -55,6 +55,8 @@ export const AnalysisConfirm = () => {
   const [data, setData] = useState<AnalysisPreview | null>(null)
   const [retranscribe, setRetranscribe] = useState(false)
   const [lengthPreset, setLengthPreset] = useState<LengthPreset | null>(null)
+  const [detectSpeakers, setDetectSpeakers] = useState<boolean | null>(null)
+  const [numSpeakers, setNumSpeakers] = useState<number | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -73,7 +75,12 @@ export const AnalysisConfirm = () => {
     setStarting(true)
     setError(null)
     try {
-      await api.startProcessing(projectId, { retranscribe, length_preset: lengthPreset })
+      await api.startProcessing(projectId, {
+        retranscribe,
+        length_preset: lengthPreset,
+        detect_speakers: !!data?.speakers.available && (detectSpeakers ?? data.speakers.default_on),
+        num_speakers: numSpeakers,
+      })
       navigate(`/clip-finder?project=${projectId}`)
     } catch (e) {
       setError(errorMessage(e))
@@ -230,6 +237,42 @@ export const AnalysisConfirm = () => {
                     disabled={starting}
                   />
                 </div>
+              )}
+
+              {data.speakers.available ? (
+                <div className="mt-4">
+                  <Toggle
+                    label="Detect speakers (experimental)"
+                    description={
+                      data.speakers.done && !retranscribe
+                        ? `Already done for this video (${data.speakers.found.join(", ")} speaker(s) found); reused unless you change the count`
+                        : `Who speaks when. Adds ${approx(data.speakers.extra_seconds)}. Helps clip choice in interviews and podcasts`
+                    }
+                    checked={detectSpeakers ?? data.speakers.default_on}
+                    onChange={setDetectSpeakers}
+                    disabled={starting}
+                  />
+                  {(detectSpeakers ?? data.speakers.default_on) && (
+                    <div className="flex items-center gap-2 ml-1">
+                      <span className="text-xs text-slate-400">Number of speakers</span>
+                      <select
+                        value={numSpeakers ?? ""}
+                        onChange={(e) => setNumSpeakers(e.target.value ? parseInt(e.target.value) : null)}
+                        className="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-slate-100 text-xs outline-none"
+                      >
+                        <option value="">Detect automatically</option>
+                        {[1, 2, 3, 4, 5, 6].map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[11px] text-slate-500">Setting it when you know it is more accurate.</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="mt-4 text-[11px] text-slate-500">Speaker detection: optional models not installed.</p>
               )}
 
               {noAudio && (

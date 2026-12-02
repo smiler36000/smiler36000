@@ -53,6 +53,9 @@ class CaptionOptions:
     words_per_line: Optional[int] = None   # None = style default
     text_color: str = "#FFFFFF"
     accent_color: str = "#FFD400"           # yellow
+    # Colour each speaker's words differently (needs speaker detection);
+    # speaker 1 keeps text_color, others use SPEAKER_COLORS
+    speaker_colors: bool = False
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "CaptionOptions":
@@ -73,6 +76,15 @@ class CaptionOptions:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+SPEAKER_COLORS = ["#5CE1E6", "#FF9AD5", "#A3E36B", "#FFB25C", "#B9A6FF"]
+
+
+def speaker_color(o: "CaptionOptions", speaker) -> str:
+    if speaker is None or speaker == 0:
+        return o.text_color
+    return SPEAKER_COLORS[(int(speaker) - 1) % len(SPEAKER_COLORS)]
 
 
 def _ass_color(hex_rgb: str, alpha: int = 0) -> str:
@@ -101,7 +113,10 @@ def _words_in_range(words: Iterable[Dict[str, Any]], start: float, end: float) -
         # Same rule as the transcript panel: a word belongs to the clip if its
         # midpoint is inside (a word cut off by the trim isn't captioned)
         if text and start <= (w.get("start", 0) + w.get("end", 0)) / 2 <= end:
-            out.append({"word": text, "start": max(w["start"], start), "end": min(w["end"], end)})
+            item = {"word": text, "start": max(w["start"], start), "end": min(w["end"], end)}
+            if w.get("speaker") is not None:
+                item["speaker"] = w["speaker"]
+            out.append(item)
     return out
 
 
@@ -187,8 +202,23 @@ def build_events(words: List[Dict[str, Any]], start: float, o: CaptionOptions) -
     accent = _ass_color(o.accent_color if o.style != "bold" else o.text_color)
     max_words = o.words_per_line or CAPTION_STYLES[o.style]["words"]
     events = []
-    for chunk in chunk_words(words, max_words):
+    # With speaker colours, a caption line never mixes two speakers
+    runs: List[List[Dict[str, Any]]] = []
+    for w in words:
+        if o.speaker_colors and runs and runs[-1][-1].get("speaker") != w.get("speaker"):
+            runs.append([w])
+        elif runs:
+            runs[-1].append(w)
+        else:
+            runs.append([w])
+    chunks = [c for run in runs for c in chunk_words(run, max_words)]
+    default_base = base
+    for chunk in chunks:
         c_start, c_end = chunk[0]["start"] - start, chunk[-1]["end"] - start
+        base = default_base
+        if o.speaker_colors and o.style != "bold" and chunk[0].get("speaker") not in (None, 0):
+            base = _ass_color(speaker_color(o, chunk[0]["speaker"]))
+        speaker_tag = "{\\c" + base + "}" if base != default_base else ""
         if o.style == "highlight":
             # One event per word: whole phrase visible, current word coloured
             for i, w in enumerate(chunk):
@@ -199,14 +229,14 @@ def build_events(words: List[Dict[str, Any]], start: float, o: CaptionOptions) -
                     t = _display(x["word"], o)
                     parts.append("{\\c" + accent + "}" + t + "{\\c" + base + "}" if j == i else t)
                 if b > a:
-                    events.append((a, b, " ".join(parts)))
+                    events.append((a, b, speaker_tag + " ".join(parts)))
         elif o.style == "pop":
             text = " ".join(_styled_word(w["word"], o, base, accent) for w in chunk)
             pop = "{\\fscx70\\fscy70\\t(0,90,\\fscx110\\fscy110)\\t(90,160,\\fscx100\\fscy100)}"
-            events.append((c_start, c_end, pop + text))
+            events.append((c_start, c_end, pop + speaker_tag + text))
         else:
             text = " ".join(_styled_word(w["word"], o, base, accent) for w in chunk)
-            events.append((c_start, c_end, text))
+            events.append((c_start, c_end, speaker_tag + text))
     return [(a, b, t) for a, b, t in events if b > a and t]
 
 
