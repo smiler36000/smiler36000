@@ -33,3 +33,7 @@ exports/
 
 # Local config (keep the example)
 !.env.example
+
+# SQLite write-ahead log files
+*.db-shm
+*.db-wal
