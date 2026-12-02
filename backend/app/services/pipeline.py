@@ -1,0 +1,220 @@
+"""Background job runners: video analysis and clip export.
+
+Each runner opens its own database session (never the request's) and
+records status/progress in the database so the API can report it.
+
+Analysis job (ProcessingJob):
+    pending -> transcribing -> analysing -> completed | failed | cancelled
+Export job (Export):
+    pending -> processing -> completed | failed | cancelled
+"""
+
+import logging
+import threading
+import time
+
+from app.database import SessionLocal, Project, Video, ProcessingJob, Transcript, Clip, Export
+from app.services.ai.clip_detection import detect_clips
+from app.services.ai.transcription.service import transcribe_video, TranscriptionCancelled
+from app.services.video.service import probe_video, export_clip
+from app.utils.job_manager import job_manager, utcnow
+
+logger = logging.getLogger(__name__)
+
+
+class _Progress:
+    """Throttled progress writer: commits at most every `interval` seconds."""
+
+    def __init__(self, db, job: ProcessingJob, cancel: threading.Event, interval: float = 2.0):
+        self.db, self.job, self.cancel, self.interval = db, job, cancel, interval
+        self._last = 0.0
+
+    def __call__(self, percent: float, message: str, status: str | None = None, force: bool = False):
+        if self.cancel.is_set():
+            raise TranscriptionCancelled()
+        now = time.monotonic()
+        # Always record a new step (message/status change); throttle pure
+        # percentage updates so long jobs don't commit every segment.
+        changed = message != self.job.message or (status and status != self.job.status)
+        if not force and not changed and now - self._last < self.interval:
+            return
+        self._last = now
+        self.job.progress = int(max(0, min(100, percent)))
+        self.job.message = message
+        if status:
+            self.job.status = status
+        self.db.commit()
+
+
+def run_processing_job(job_id: int, cancel: threading.Event) -> None:
+    db = SessionLocal()
+    try:
+        job = db.get(ProcessingJob, job_id)
+        if job is None:
+            return
+        project = db.get(Project, job.project_id)
+        videos = db.query(Video).filter(Video.project_id == job.project_id).order_by(Video.id).all()
+        if project is None or not videos:
+            raise RuntimeError("Project or its video no longer exists")
+
+        job.started_at = utcnow()
+        project.status = "transcribing"
+        progress = _Progress(db, job, cancel)
+        progress(0, "Starting", status="transcribing", force=True)
+
+        share = 100.0 / len(videos)
+        all_clips = []
+        for n, video in enumerate(videos):
+            base = n * share
+
+            # 1. Probe (also fills in duration if the upload didn't)
+            info = probe_video(video.storage_path)
+            if not info.get("has_audio"):
+                raise RuntimeError(f"'{video.filename}' has no audio track to transcribe")
+            if info.get("duration"):
+                video.duration = info["duration"]
+
+            # 2. Transcribe (2%..85% of this video's share)
+            def on_transcribe(frac: float, msg: str, _b=base):
+                progress(_b + share * (0.02 + 0.83 * frac), f"{msg} ({video.filename})")
+
+            result = transcribe_video(video.storage_path, on_transcribe)
+
+            # Replace any previous transcript for this video
+            db.query(Transcript).filter(Transcript.video_id == video.id).delete()
+            db.add(Transcript(
+                project_id=project.id,
+                video_id=video.id,
+                text=result["text"],
+                language=result["language"],
+                duration=result["duration"],
+                segments=result["segments"],
+                word_timestamps=result["word_timestamps"],
+            ))
+
+            # 3. Detect clips
+            progress(base + share * 0.9, f"Finding clips ({video.filename})", status="analysing", force=True)
+            found = detect_clips(result["segments"])
+
+            # Drop earlier untouched suggestions for this video; keep clips the
+            # user approved/edited or that have exports.
+            stale = (
+                db.query(Clip)
+                .filter(Clip.video_id == video.id, Clip.status.in_(["pending", "rejected"]))
+                .all()
+            )
+            for c in stale:
+                if db.query(Export).filter(Export.clip_id == c.id).first() is None:
+                    db.delete(c)
+
+            for c in found:
+                db.add(Clip(
+                    project_id=project.id,
+                    video_id=video.id,
+                    start_time=c["start_time"],
+                    end_time=c["end_time"],
+                    duration=c["duration"],
+                    title=c["title"],
+                    score=c["score"],
+                    status="pending",
+                ))
+            all_clips.extend(found)
+
+        db.flush()
+        project.clip_count = db.query(Clip).filter(Clip.project_id == project.id).count()
+        project.total_duration = sum(v.duration or 0 for v in videos)
+        project.status = "ready"
+        job.status = "completed"
+        job.progress = 100
+        job.message = (
+            f"Found {len(all_clips)} clip(s)" if all_clips
+            else "No clip of 15-60 s of speech was found in this video"
+        )
+        job.completed_at = utcnow()
+        db.commit()
+        logger.info(f"Processing job {job_id} completed: {len(all_clips)} clips")
+
+    except TranscriptionCancelled:
+        db.rollback()
+        _finish_job(db, job_id, "cancelled", "Cancelled by user")
+    except Exception as e:
+        logger.exception(f"Processing job {job_id} failed")
+        db.rollback()
+        _finish_job(db, job_id, "failed", str(e)[:1000])
+    finally:
+        db.close()
+
+
+def _finish_job(db, job_id: int, status: str, message: str) -> None:
+    job = db.get(ProcessingJob, job_id)
+    if job is None:
+        return
+    job.status = status
+    job.message = message
+    job.completed_at = utcnow()
+    project = db.get(Project, job.project_id)
+    if project is not None:
+        project.status = status
+    db.commit()
+
+
+def run_export_job(export_id: int, cancel: threading.Event) -> None:
+    db = SessionLocal()
+    try:
+        export = db.get(Export, export_id)
+        if export is None:
+            return
+        if cancel.is_set():
+            export.status, export.message = "cancelled", "Cancelled by user"
+            db.commit()
+            return
+        export.status, export.progress = "processing", 10
+        db.commit()
+
+        output = export_clip(export.clip_id)
+
+        clip = db.get(Clip, export.clip_id)
+        export.export_path = output
+        export.status = "completed"
+        export.progress = 100
+        export.message = f"Saved to {output}"
+        export.completed_at = utcnow()
+        if clip is not None:
+            clip.export_path = output
+            clip.status = "exported"
+        db.commit()
+    except Exception as e:
+        logger.exception(f"Export job {export_id} failed")
+        db.rollback()
+        export = db.get(Export, export_id)
+        if export is not None:
+            export.status, export.message = "failed", str(e)[:1000]
+            export.completed_at = utcnow()
+            db.commit()
+    finally:
+        db.close()
+
+
+def recover_interrupted_jobs() -> None:
+    """Jobs can't survive a server restart (they ran in memory). Mark any
+    that were queued or running as failed so the UI doesn't wait forever."""
+    db = SessionLocal()
+    try:
+        msg = "Interrupted: the server restarted before this job finished. Start it again."
+        for job in db.query(ProcessingJob).filter(
+            ProcessingJob.status.in_(["pending", "transcribing", "analysing"])
+        ):
+            job.status, job.message, job.completed_at = "failed", msg, utcnow()
+            project = db.get(Project, job.project_id)
+            if project is not None and project.status in ("transcribing", "analysing", "queued"):
+                project.status = "failed"
+        for export in db.query(Export).filter(Export.status.in_(["pending", "processing"])):
+            export.status, export.message, export.completed_at = "failed", msg, utcnow()
+        db.commit()
+    finally:
+        db.close()
+
+
+def register_jobs() -> None:
+    job_manager.register("process", run_processing_job)
+    job_manager.register("export", run_export_job)

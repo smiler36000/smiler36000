@@ -1,18 +1,40 @@
-"""Main FastAPI application for ClipPilot AI."""
+"""Main FastAPI application for ClipPilot AI.
+
+Run from the `backend` folder:
+    .\\venv\\Scripts\\python.exe -m uvicorn app.main:app --port 8000
+"""
+
+import logging
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import Base, engine
 from app.api import projects, upload, process, clips, exports, health
+from app.services.pipeline import register_jobs, recover_interrupted_jobs
+from app.utils.job_manager import job_manager
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 # Create database tables
 Base.metadata.create_all(bind=engine)
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    recover_interrupted_jobs()
+    register_jobs()
+    job_manager.start()
+    yield
+    job_manager.stop()
+
+
 app = FastAPI(
     title="ClipPilot AI",
     description="A local AI-powered video clipping platform",
-    version="0.1.0",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
 # CORS - restrict to local frontend origin
@@ -32,10 +54,11 @@ app.include_router(clips.router, prefix="/api/clips", tags=["clips"])
 app.include_router(exports.router, prefix="/api/exports", tags=["exports"])
 app.include_router(health.router, prefix="/api", tags=["health"])
 
+
 @app.get("/", tags=["root"])
 async def root():
     """Root endpoint."""
-    return {"message": "ClipPilot AI API", "version": "0.1.0"}
+    return {"message": "ClipPilot AI API", "version": "0.2.0", "docs": "/docs"}
 
 
 @app.get("/health", include_in_schema=False)

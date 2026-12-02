@@ -1,16 +1,29 @@
-"""Upload API router for ClipPilot AI."""
+"""Upload API router for ClipPilot AI.
 
+The upload is copied to UPLOADS_DIR in 1 MB chunks, so memory use stays
+flat regardless of file size. (Starlette spools the incoming request to
+TEMP_DIR on D: while it is being received.) After saving, FFprobe checks
+that the file really is a readable video and records its duration.
+"""
+
+import logging
 import os
 import uuid
-import asyncio
-from fastapi import APIRouter, UploadFile, File, Form, HTTPException, BackgroundTasks, Depends
+
+from fastapi import APIRouter, UploadFile, File, Form, HTTPException, Depends
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
-from starlette import status
 
-from app.database import get_db, Video
+from app.config import UPLOADS_DIR, MAX_VIDEO_SIZE, SUPPORTED_VIDEO_EXTENSIONS
+from app.database import get_db, Project, Video
+from app.api.projects import unique_project_name
+from app.services.video.service import probe_video, FFmpegError
 
+logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/upload", tags=["upload"])
+router = APIRouter(tags=["upload"])
+
+CHUNK_SIZE = 1024 * 1024  # 1 MB
 
 
 @router.post("")
@@ -19,77 +32,81 @@ async def upload_video(
     project_id: int = Form(None),
     db: Session = Depends(get_db),
 ):
-    """Upload a video file."""
-    # Validate file type
-    allowed_types = ["video/mp4", "video/quicktime", "video/x-mkv", "video/webm"]
-    if file.content_type not in allowed_types:
+    """Upload a video file (MP4, MOV, MKV, WebM; up to 2 GB)."""
+    original_name = os.path.basename(file.filename or "video")
+    file_ext = os.path.splitext(original_name)[1].lower()
+    if file_ext not in SUPPORTED_VIDEO_EXTENSIONS:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid file type. Allowed: {', '.join(allowed_types)}",
-        )
-
-    # Validate file size (limit to 2GB for 8 GB RAM computers)
-    max_size = 2 * 1024 * 1024 * 1024  # 2GB
-    content = await file.read()
-    if len(content) > max_size:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File too large. Maximum size: 2GB",
-        )
-
-    # Generate safe filename
-    file_ext = os.path.splitext(file.filename)[1].lower()
-    if file_ext not in [".mp4", ".mov", ".mkv", ".webm"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
+            status_code=400,
             detail="Unsupported video format. Use MP4, MOV, MKV, or WebM.",
         )
 
-    safe_filename = f"{uuid.uuid4()}{file_ext}"
-    storage_dir = "uploads"
-    os.makedirs(storage_dir, exist_ok=True)
-    storage_path = os.path.join(storage_dir, safe_filename)
-
-    # Save file to disk (avoid loading entire video into memory)
-    with open(storage_path, "wb") as f:
-        f.write(content)
-
-    # Get or create project
     project = None
     if project_id:
-        project = db.query(Project).filter(Project.id == project_id).first()
+        project = db.get(Project, project_id)
         if not project:
             raise HTTPException(status_code=404, detail="Project not found")
-    else:
-        # Create a default project
-        project = Project(
-            name="Untitled Project",
-            storage_path=f"projects/untitled",
-        )
-        db.add(project)
-        db.commit()
-        db.refresh(project)
 
-    # Create video record
+    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+    storage_path = str(UPLOADS_DIR / f"{uuid.uuid4().hex}{file_ext}")
+
+    # Stream to disk in chunks, enforcing the size limit as we go
+    size = 0
+    try:
+        with open(storage_path, "wb") as out:
+            while chunk := await file.read(CHUNK_SIZE):
+                size += len(chunk)
+                if size > MAX_VIDEO_SIZE:
+                    raise HTTPException(status_code=413, detail="File too large. Maximum size: 2 GB")
+                await run_in_threadpool(out.write, chunk)
+        if size == 0:
+            raise HTTPException(status_code=400, detail="The uploaded file is empty")
+
+        # Verify it is a real, readable video
+        try:
+            info = await run_in_threadpool(probe_video, storage_path)
+        except FFmpegError as e:
+            raise HTTPException(status_code=400, detail=f"Not a readable video file: {e}")
+        if not info.get("width"):
+            raise HTTPException(status_code=400, detail="The file has no video stream")
+    except BaseException:
+        if os.path.exists(storage_path):
+            os.remove(storage_path)
+        raise
+    finally:
+        await file.close()
+
+    if project is None:
+        stem = os.path.splitext(original_name)[0]
+        project = Project(name=unique_project_name(db, stem), status="pending", storage_path="")
+        db.add(project)
+        db.flush()
+
     video = Video(
-        filename=file.filename,
-        original_path=storage_path,
-        storage_path=storage_path,
-        duration=0.0,  # Will be probed later
-        file_size=len(content),
-        mime_type=file.content_type,
         project_id=project.id,
-        status="uploaded",
+        filename=original_name,
+        original_path=original_name,
+        storage_path=storage_path,
+        duration=info.get("duration") or 0.0,
+        file_size=size,
+        mime_type=file.content_type,
     )
     db.add(video)
+    project.video_count = (project.video_count or 0) + 1
+    project.total_duration = (project.total_duration or 0.0) + video.duration
+    project.status = "uploaded"
     db.commit()
     db.refresh(video)
 
+    logger.info(f"Uploaded {original_name} ({size} bytes) -> {storage_path}")
     return {
         "id": video.id,
         "filename": video.filename,
-        "storage_path": video.storage_path,
         "file_size": video.file_size,
-        "status": video.status,
+        "duration": video.duration,
+        "width": info.get("width"),
+        "height": info.get("height"),
+        "has_audio": info.get("has_audio"),
         "project_id": project.id,
+        "project_name": project.name,
     }

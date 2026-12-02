@@ -1,138 +1,84 @@
-"""Exports API router for ClipPilot AI."""
+"""Exports API router for ClipPilot AI.
 
-import os
-from fastapi import APIRouter, HTTPException, BackgroundTasks, Depends
+POST /api/exports/{clip_id}/export   queue an export of a clip
+GET  /api/exports/{clip_id}          latest export of a clip
+GET  /api/exports/{export_id}/status status of one export job
+
+Phase 1 exports are stream-copy cuts of the source video into
+ClipPilotData/exports (no reframing or subtitles yet; the start snaps to
+the nearest keyframe).
+"""
+
+from fastapi import APIRouter, HTTPException, Depends
 from sqlalchemy.orm import Session
 
+from app.config import EXPORTS_DIR
 from app.database import get_db, Clip, Export
-from app.services.video.service import export_clip as do_export
+from app.utils.job_manager import job_manager
+
+router = APIRouter(tags=["exports"])
 
 
-router = APIRouter(prefix="/exports", tags=["exports"])
-
-
-@router.get("/{clip_id}")
-async def get_export(
-    clip_id: int,
-    db: Session = Depends(get_db),
-):
-    """Get export status for a clip."""
-    clip = db.query(Clip).filter(Clip.id == clip_id).first()
-    if not clip:
-        raise HTTPException(status_code=404, detail="Clip not found")
-
-    # Find associated export
-    export = db.query(Export).filter(Export.clip_id == clip_id).first()
-    if not export:
-        return {
-            "clip_id": clip_id,
-            "export_status": "not_started",
-            "export_path": None,
-        }
-
+def export_to_dict(e: Export) -> dict:
     return {
-        "clip_id": clip_id,
-        "export_status": export.status,
-        "progress": export.progress,
-        "export_path": export.export_path,
-        "message": export.message,
+        "export_id": e.id,
+        "clip_id": e.clip_id,
+        "status": e.status,
+        "progress": e.progress,
+        "export_path": e.export_path if e.status == "completed" else None,
+        "message": e.message,
+        "created_at": e.created_at,
+        "completed_at": e.completed_at,
     }
 
 
+@router.get("/{clip_id}")
+def get_export(clip_id: int, db: Session = Depends(get_db)):
+    """Latest export status for a clip."""
+    if not db.get(Clip, clip_id):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    export = db.query(Export).filter(Export.clip_id == clip_id).order_by(Export.id.desc()).first()
+    if not export:
+        return {"clip_id": clip_id, "status": "not_started", "export_path": None}
+    return export_to_dict(export)
+
+
+@router.get("/{export_id}/status")
+def get_export_status(export_id: int, db: Session = Depends(get_db)):
+    """Status of a specific export job."""
+    export = db.get(Export, export_id)
+    if not export:
+        raise HTTPException(status_code=404, detail="Export not found")
+    return export_to_dict(export)
+
+
 @router.post("/{clip_id}/export")
-async def start_export(
-    clip_id: int,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-):
-    """Start exporting a clip."""
-    clip = db.query(Clip).filter(Clip.id == clip_id).first()
+def start_export(clip_id: int, db: Session = Depends(get_db)):
+    """Queue an export of a clip."""
+    clip = db.get(Clip, clip_id)
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-
     if clip.status == "rejected":
-        raise HTTPException(
-            status_code=400,
-            detail="Cannot export a rejected clip",
-        )
+        raise HTTPException(status_code=400, detail="Cannot export a rejected clip")
 
-    # Check if export already in progress
-    existing_export = db.query(Export).filter(Export.clip_id == clip_id).first()
-    if existing_export and existing_export.status in ["processing", "pending"]:
-        raise HTTPException(
-            status_code=400,
-            detail="Export already in progress for this clip",
-        )
+    running = (
+        db.query(Export)
+        .filter(Export.clip_id == clip_id, Export.status.in_(["pending", "processing"]))
+        .first()
+    )
+    if running:
+        raise HTTPException(status_code=409, detail="Export already in progress for this clip")
 
-    # Create export record
     export = Export(
         clip_id=clip_id,
+        export_path=str(EXPORTS_DIR / f"clip_{clip_id}.mp4"),
         status="pending",
         progress=0,
+        message="Waiting in queue",
     )
     db.add(export)
     db.commit()
     db.refresh(export)
 
-    # Start background export task
-    background_tasks.add_task(
-        run_export_task,
-        export_id=export.id,
-        clip=clip,
-        db_session_factory=lambda: db,
-    )
-
-    return {
-        "export_id": export.id,
-        "status": export.status,
-        "message": "Export started in background",
-    }
-
-
-async def run_export_task(
-    export_id: int,
-    clip: Clip,
-    db_session_factory,
-):
-    """Run the export task in the background."""
-    from sqlalchemy.orm import Session
-
-    db = db_session_factory()
-
-    try:
-        export = db.query(Export).filter(Export.id == export_id).first()
-        if not export:
-            return
-
-        export.status = "processing"
-        export.progress = 10
-        db.commit()
-
-        # Export the clip using the video processor
-        from app.services.video.service import export_clip as do_export
-
-        result = await do_export(
-            clip_start=clip.start_time,
-            clip_end=clip.end_time,
-            input_video=clip.video_id,
-            output_path=f"exports/clip_{clip.id}.mp4",
-        )
-
-        export.status = "completed" if result else "failed"
-        export.progress = 100
-        export.message = result or "Export failed"
-        export.completed_at = db.func.now()
-
-        # Update clip export path
-        clip.export_path = result
-        db.commit()
-
-    except Exception as e:
-        logging.error(f"Export task error: {e}")
-        export = db.query(Export).filter(Export.id == export_id).first()
-        if export:
-            export.status = "failed"
-            export.message = str(e)
-            db.commit()
-    finally:
-        db.close()
+    job_manager.submit("export", export.id)
+    return {**export_to_dict(export), "message": "Export queued"}

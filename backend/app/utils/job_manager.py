@@ -1,169 +1,108 @@
 """Lightweight sequential job manager for ClipPilot AI.
 
-Suitable for 8 GB RAM computers - processes one video job at a time
-with proper resource cleanup between jobs.
+Suitable for 8 GB RAM computers: a single background worker thread runs
+one job at a time (transcription or export), so two heavy jobs never
+compete for memory. Job state lives in the database, so the API can
+report progress while the worker runs, and the API event loop is never
+blocked by FFmpeg or Whisper.
 """
 
 import gc
 import logging
-import os
-import signal
+import queue
 import threading
-from collections import OrderedDict
-from typing import Optional, OrderedDict as OrderedDictType
-
-from app.database import get_db, ProcessingJob, Project
+from datetime import datetime, timezone
+from typing import Callable, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
+# Job kinds and the functions that run them are registered by the
+# pipeline module: kind -> fn(item_id, cancel_event)
+JobRunner = Callable[[int, threading.Event], None]
+
 
 class JobManager:
-    """Manages processing jobs sequentially to avoid memory overflow."""
+    """Single-worker FIFO job queue."""
 
-    def __init__(self, max_concurrent: int = 1, memory_limit_mb: int = 512):
-        self.max_concurrent = max_concurrent
-        self.memory_limit_mb = memory_limit_mb
-        
-        # Track active jobs (ordered by submission time)
-        self._active_jobs: OrderedDictType[int, dict] = OrderedDict()
+    def __init__(self):
+        self._queue: "queue.Queue[Optional[Tuple[str, int]]]" = queue.Queue()
+        self._runners: Dict[str, JobRunner] = {}
+        self._cancel_events: Dict[Tuple[str, int], threading.Event] = {}
         self._lock = threading.Lock()
-        
-        # Event to signal job cancellation
-        self._cancel_events: dict[int, threading.Event] = {}
-    
-    def submit_job(
-        self,
-        job_id: int,
-        project_id: int,
-        job_type: str,
-    ) -> bool:
-        """Submit a job for processing."""
+        self._thread: Optional[threading.Thread] = None
+        self._current: Optional[Tuple[str, int]] = None
+
+    # ---------- lifecycle ----------
+
+    def register(self, kind: str, runner: JobRunner) -> None:
+        self._runners[kind] = runner
+
+    def start(self) -> None:
+        if self._thread and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._worker, name="clippilot-worker", daemon=True)
+        self._thread.start()
+        logger.info("Job worker started")
+
+    def stop(self, timeout: float = 5.0) -> None:
+        """Ask the worker to finish after the current job (used on shutdown)."""
         with self._lock:
-            if len(self._active_jobs) >= self.max_concurrent:
-                logger.warning(
-                    f"Cannot submit job {job_id}: maximum concurrent jobs "
-                    f"({self.max_concurrent}) reached"
-                )
-                return False
-            
-            if job_id in self._active_jobs:
-                logger.warning(f"Job {job_id} already active")
-                return False
-            
-            self._active_jobs[job_id] = {
-                "project_id": project_id,
-                "job_type": job_type,
-                "status": "pending",
-                "progress": 0,
-                "message": "",
-                "created_at": None,
-                "started_at": None,
-                "completed_at": None,
-            }
-            
-            # Create cancel event
-            self._cancel_events[job_id] = threading.Event()
-            
-            logger.info(f"Job {job_id} submitted: {job_type}")
-            return True
-    
-    def cancel_job(self, job_id: int) -> bool:
-        """Cancel a running job."""
+            for ev in self._cancel_events.values():
+                ev.set()
+        self._queue.put(None)
+        if self._thread:
+            self._thread.join(timeout)
+
+    # ---------- public API ----------
+
+    def submit(self, kind: str, item_id: int) -> None:
+        if kind not in self._runners:
+            raise ValueError(f"Unknown job kind: {kind}")
         with self._lock:
-            if job_id not in self._active_jobs:
-                logger.warning(f"Job {job_id} not found")
-                return False
-            
-            self._active_jobs[job_id]["status"] = "cancelled"
-            self._cancel_events[job_id].set()
-            
-            logger.info(f"Job {job_id} cancelled")
-            return True
-    
-    def get_next_job(self) -> Optional[dict]:
-        """Get the next pending job in sequence."""
+            self._cancel_events[(kind, item_id)] = threading.Event()
+        self._queue.put((kind, item_id))
+        logger.info(f"Queued {kind} job {item_id} (queue size {self._queue.qsize()})")
+
+    def cancel(self, kind: str, item_id: int) -> bool:
+        """Signal a queued or running job to stop. Returns False if unknown."""
         with self._lock:
-            for job_id, job_info in self._active_jobs.items():
-                if job_info["status"] == "pending":
-                    return {"job_id": job_id, "info": job_info}
-            return None
-    
-    def start_job(self, job_id: int) -> None:
-        """Mark a job as started."""
-        with self._lock:
-            if job_id in self._active_jobs:
-                self._active_jobs[job_id]["status"] = "running"
-                self._active_jobs[job_id]["started_at"] = (
-                    __import__("datetime").datetime.now()
-                )
-                logger.info(f"Job {job_id} started")
-    
-    def complete_job(self, job_id: int) -> None:
-        """Mark a job as completed and clean up."""
-        with self._lock:
-            if job_id in self._active_jobs:
-                self._active_jobs[job_id]["status"] = "completed"
-                self._active_jobs[job_id]["completed_at"] = (
-                    __import__("datetime").datetime.now()
-                )
-                
-                # Remove from active jobs
-                self._active_jobs.pop(job_id, None)
-                
-                # Remove cancel event
-                self._cancel_events.pop(job_id, None)
-                
-                # Force garbage collection
-                gc.collect()
-                
-                logger.info(f"Job {job_id} completed and cleaned up")
-    
-    def fail_job(self, job_id: int, error_message: str) -> None:
-        """Mark a job as failed."""
-        with self._lock:
-            if job_id in self._active_jobs:
-                self._active_jobs[job_id]["status"] = "failed"
-                self._active_jobs[job_id]["message"] = error_message
-                self._active_jobs[job_id]["completed_at"] = (
-                    __import__("datetime").datetime.now()
-                )
-                
-                # Remove from active jobs
-                self._active_jobs.pop(job_id, None)
-                
-                # Remove cancel event
-                self._cancel_events.pop(job_id, None)
-                
-                # Force garbage collection
-                gc.collect()
-                
-                logger.error(f"Job {job_id} failed: {error_message}")
-    
-    def is_cancelled(self, job_id: int) -> bool:
-        """Check if a job has been cancelled."""
-        return (
-            job_id in self._active_jobs
-            and self._cancel_events.get(job_id, None)
-            and self._cancel_events[job_id].is_set()
-        )
-    
-    def get_active_job_count(self) -> int:
-        """Get the number of active jobs."""
-        with self._lock:
-            return len(self._active_jobs)
-    
-    def cleanup_completed(self) -> None:
-        """Clean up any completed/failed jobs that are stuck."""
-        with self._lock:
-            completed_ids = [
-                job_id for job_id, info in self._active_jobs.items()
-                if info["status"] in ["completed", "failed", "cancelled"]
-            ]
-            
-            for job_id in completed_ids:
-                self._active_jobs.pop(job_id, None)
-                self._cancel_events.pop(job_id, None)
-            
-            if completed_ids:
-                logger.info(f"Cleaned up {len(completed_ids)} completed jobs")
-                gc.collect()
+            ev = self._cancel_events.get((kind, item_id))
+        if ev is None:
+            return False
+        ev.set()
+        return True
+
+    def is_busy(self) -> bool:
+        return self._current is not None or not self._queue.empty()
+
+    # ---------- worker ----------
+
+    def _worker(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                break
+            kind, item_id = item
+            with self._lock:
+                cancel = self._cancel_events.get(item)
+            if cancel is None:
+                continue
+            self._current = item
+            try:
+                logger.info(f"Running {kind} job {item_id}")
+                self._runners[kind](item_id, cancel)
+            except Exception:  # runners record their own failures; this is a safety net
+                logger.exception(f"Unhandled error in {kind} job {item_id}")
+            finally:
+                self._current = None
+                with self._lock:
+                    self._cancel_events.pop(item, None)
+                gc.collect()  # release Whisper buffers/numpy arrays between jobs
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+# Process-wide instance used by the API routers
+job_manager = JobManager()

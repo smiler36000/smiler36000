@@ -1,20 +1,21 @@
 """Database module for ClipPilot AI using SQLAlchemy and SQLite."""
 
-import os
+from typing import Iterator
+
 from sqlalchemy import (
     Column,
     Integer,
     String,
     Text,
     DateTime,
-    Boolean,
     Float,
     JSON,
     ForeignKey,
     func,
     create_engine,
+    event,
 )
-from sqlalchemy.orm import declarative_base, relationship, Session, scoped_session
+from sqlalchemy.orm import declarative_base, sessionmaker, Session
 
 from app.config import DATABASE_PATH, ensure_directories
 
@@ -129,15 +130,28 @@ class Export(Base):
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False, "timeout": 30},
     echo=False,
 )
 
-SessionLocal = scoped_session(Session)
+
+@event.listens_for(engine, "connect")
+def _sqlite_pragmas(dbapi_connection, _record):
+    """Enforce foreign keys and allow the worker thread to write while
+    API requests read (WAL journal)."""
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.execute("PRAGMA journal_mode=WAL")
+    cursor.close()
 
 
-def get_db() -> Session:
-    """Get a database session."""
+# Session factory bound to the engine. Each request (get_db) and each
+# background job (SessionLocal()) gets its own short-lived session.
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+
+
+def get_db() -> Iterator[Session]:
+    """FastAPI dependency: one database session per request."""
     db = SessionLocal()
     try:
         yield db

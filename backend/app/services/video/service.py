@@ -8,14 +8,14 @@ bundled FFmpeg without requiring global Windows PATH modification.
 """
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
-import tempfile
 from typing import Optional, Tuple, Dict, Any
 
-from app.database import get_db, Clip
-from app.config import FFMPEG_EXE, FFPROBE_EXE
+from app.database import SessionLocal, Clip, Video
+from app.config import FFMPEG_EXE, FFPROBE_EXE, EXPORTS_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -44,149 +44,160 @@ def _build_ffmpeg_command(
     return cmd
 
 
-async def inspect_video(
-    video_path: str,
-) -> Optional[Dict[str, Any]]:
-    """Inspect a video file using FFprobe.
+# ------------------------------------------------------------
+# Synchronous FFmpeg/FFprobe helpers
+# ------------------------------------------------------------
+# These are the real implementations. They are called from the background
+# worker thread (so they never block the API event loop). The async
+# functions below are thin wrappers kept for backwards compatibility.
 
-    Extracts duration, resolution, and stream information.
+# Hide the console window FFmpeg would otherwise open on Windows
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    Args:
-        video_path: Path to the video file
 
-    Returns:
-        Dict with video info (duration, width, height, format) or None on failure
+class FFmpegError(RuntimeError):
+    """Raised when an FFmpeg/FFprobe command fails."""
+
+
+def run_ffmpeg(args: list, timeout: int = 3600) -> None:
+    """Run FFmpeg with the given arguments. Raises FFmpegError on failure.
+
+    Only the tail of stderr is kept, so long jobs don't hold large logs
+    in memory.
     """
-    ffprobe_path = _get_ffprobe_exe()
-
-    if not os.path.exists(video_path):
-        logger.error(f"Video file not found: {video_path}")
-        return None
-
+    cmd = [_get_ffmpeg_exe(), "-hide_banner", "-nostdin", "-y", *args]
     try:
-        cmd = [
-            ffprobe_path,
-            "-v",
-            "quiet",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-            video_path,
-        ]
-
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+            creationflags=_NO_WINDOW,
         )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=30)
+    except subprocess.TimeoutExpired as e:
+        raise FFmpegError(f"FFmpeg timed out after {timeout}s") from e
+    if proc.returncode != 0:
+        tail = proc.stderr.decode("utf-8", errors="replace").strip()[-800:]
+        raise FFmpegError(f"FFmpeg failed (exit {proc.returncode}): {tail}")
 
-        if process.returncode != 0:
-            logger.error(f"FFprobe failed: {stderr.decode('utf-8', errors='replace')}")
-            return None
 
-        import json
-        info = json.loads(stdout.decode("utf-8", errors="replace"))
+def probe_video(video_path: str, timeout: int = 60) -> Dict[str, Any]:
+    """Inspect a media file with FFprobe.
 
-        # Extract relevant information from the probe result
-        result = {
-            "duration": None,
-            "width": None,
-            "height": None,
-            "format": None,
-            "streams": [],
-        }
+    Returns dict with duration, width, height, format, has_audio, streams.
+    Raises FFmpegError if the file can't be read.
+    """
+    if not os.path.isfile(video_path):
+        raise FFmpegError(f"File not found: {video_path}")
 
-        # Format-level info
-        if "format" in info:
-            fmt = info["format"]
-            result["duration"] = float(fmt.get("duration", 0)) if fmt.get("duration") else None
-            result["format"] = fmt.get("format_name", None)
+    cmd = [
+        _get_ffprobe_exe(), "-v", "error", "-print_format", "json",
+        "-show_format", "-show_streams", video_path,
+    ]
+    try:
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=timeout, creationflags=_NO_WINDOW
+        )
+    except subprocess.TimeoutExpired as e:
+        raise FFmpegError("FFprobe timed out") from e
+    if proc.returncode != 0:
+        raise FFmpegError(
+            "FFprobe could not read the file: "
+            + proc.stderr.decode("utf-8", errors="replace").strip()[-400:]
+        )
 
-        # Stream-level info
-        if "streams" in info:
-            for stream in info["streams"]:
-                stream_info = {
-                    "type": stream.get("codec_type", None),
-                    "codec": stream.get("codec_name", None),
-                }
-                # Video stream info
-                if stream.get("codec_type") == "video":
-                    stream_info["width"] = int(stream.get("width", 0)) if stream.get("width") else None
-                    stream_info["height"] = int(stream.get("height", 0)) if stream.get("height") else None
-                    stream_info["codec_name"] = stream.get("codec_name", None)
-                # Audio stream info
-                elif stream.get("codec_type") == "audio":
-                    stream_info["sample_rate"] = stream.get("sample_rate", None)
-                    stream_info["channels"] = stream.get("channels", None)
+    info = json.loads(proc.stdout.decode("utf-8", errors="replace") or "{}")
+    fmt = info.get("format", {})
+    result: Dict[str, Any] = {
+        "duration": float(fmt["duration"]) if fmt.get("duration") else None,
+        "width": None,
+        "height": None,
+        "format": fmt.get("format_name"),
+        "has_audio": False,
+        "streams": [],
+    }
+    for stream in info.get("streams", []):
+        kind = stream.get("codec_type")
+        entry = {"type": kind, "codec": stream.get("codec_name")}
+        if kind == "video" and stream.get("width") and result["width"] is None:
+            result["width"] = int(stream["width"])
+            result["height"] = int(stream["height"])
+            entry.update(width=result["width"], height=result["height"])
+            if result["duration"] is None and stream.get("duration"):
+                result["duration"] = float(stream["duration"])
+        elif kind == "audio":
+            result["has_audio"] = True
+            entry.update(
+                sample_rate=stream.get("sample_rate"), channels=stream.get("channels")
+            )
+        result["streams"].append(entry)
 
-                result["streams"].append(stream_info)
+    logger.info(
+        f"Probed {video_path}: {result['width']}x{result['height']}, "
+        f"{result['duration']}s, audio={result['has_audio']}"
+    )
+    return result
 
-        # Use video stream dimensions if available
-        for stream in result["streams"]:
-            if stream.get("width") and stream.get("height"):
-                result["width"] = stream["width"]
-                result["height"] = stream["height"]
-                break
 
-        logger.info(f"Video inspected: {result['width']}x{result['height']}, "
-                     f"duration: {result['duration']}s")
-        return result
+def extract_audio_wav(video_path: str, output_path: str, timeout: int = 3600) -> str:
+    """Extract 16 kHz mono 16-bit WAV (the format Whisper expects).
 
-    except asyncio.TimeoutError:
-        logger.error("FFprobe inspection timed out")
-        return None
-    except json.JSONDecodeError as e:
-        logger.error(f"FFprobe JSON parse error: {e}")
-        return None
+    FFmpeg streams the audio, so memory use stays flat even for long videos.
+    """
+    run_ffmpeg(
+        ["-i", video_path, "-vn", "-sn", "-dn",
+         "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1", output_path],
+        timeout=timeout,
+    )
+    return output_path
+
+
+def cut_segment(
+    video_path: str,
+    start_time: float,
+    end_time: float,
+    output_path: str,
+    timeout: int = 600,
+) -> str:
+    """Cut [start_time, end_time] without re-encoding (stream copy).
+
+    `-ss` is placed before `-i` so FFmpeg seeks directly instead of
+    decoding from the start of the file. Because there is no re-encode,
+    the cut begins on the nearest keyframe at or before start_time, so
+    the clip may start up to a couple of seconds early. Frame-accurate
+    cuts need re-encoding (Phase 2 rendering).
+    """
+    if end_time <= start_time:
+        raise ValueError("end_time must be greater than start_time")
+    run_ffmpeg(
+        ["-ss", f"{start_time:.3f}", "-i", video_path,
+         "-t", f"{end_time - start_time:.3f}",
+         "-map", "0:v:0?", "-map", "0:a:0?",
+         "-c", "copy", "-avoid_negative_ts", "make_zero",
+         "-movflags", "+faststart", output_path],
+        timeout=timeout,
+    )
+    return output_path
+
+
+# ------------------------------------------------------------
+# Async wrappers (kept for compatibility with existing callers)
+# ------------------------------------------------------------
+
+async def inspect_video(video_path: str) -> Optional[Dict[str, Any]]:
+    """Async wrapper around probe_video. Returns None on failure."""
+    try:
+        return await asyncio.to_thread(probe_video, video_path)
     except Exception as e:
         logger.error(f"Video inspection error: {e}")
         return None
 
 
-async def extract_audio(
-    video_path: str,
-    output_path: str,
-    timeout: int = 60,
-) -> bool:
-    """Extract audio from video using FFmpeg.
-
-    Args:
-        video_path: Path to input video
-        output_path: Path for output audio file
-        timeout: Timeout in seconds
-
-    Returns:
-        True if successful, False otherwise
-    """
-    cmd = [
-        _get_ffmpeg_exe(),
-        "-i",
-        video_path,
-        "-vn",  # No video
-        "-acodec",
-        "pcm_s16le",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-y",
-        output_path,
-    ]
-
+async def extract_audio(video_path: str, output_path: str, timeout: int = 3600) -> bool:
+    """Async wrapper around extract_audio_wav."""
     try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        return process.returncode == 0
-    except asyncio.TimeoutError:
-        process.kill()
-        logger.error(f"Audio extraction timed out for {video_path}")
-        return False
+        await asyncio.to_thread(extract_audio_wav, video_path, output_path, timeout)
+        return True
     except Exception as e:
         logger.error(f"Audio extraction error: {e}")
         return False
@@ -197,50 +208,14 @@ async def cut_video_segment(
     start_time: float,
     end_time: float,
     output_path: str,
-    timeout: int = 300,
+    timeout: int = 600,
 ) -> bool:
-    """Cut a video segment using FFmpeg.
-
-    Args:
-        video_path: Path to input video
-        start_time: Start time in seconds
-        end_time: End time in seconds
-        output_path: Path for output video segment
-        timeout: Timeout in seconds
-
-    Returns:
-        True if successful, False otherwise
-    """
-    duration = end_time - start_time
-
-    cmd = [
-        _get_ffmpeg_exe(),
-        "-i",
-        video_path,
-        "-ss",
-        str(start_time),
-        "-t",
-        str(duration),
-        "-c",
-        "copy",  # Fast copy without re-encoding if possible
-        "-avoid_overflow",
-        "1",
-        "-y",
-        output_path,
-    ]
-
+    """Async wrapper around cut_segment."""
     try:
-        process = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+        await asyncio.to_thread(
+            cut_segment, video_path, start_time, end_time, output_path, timeout
         )
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-        return process.returncode == 0
-    except asyncio.TimeoutError:
-        process.kill()
-        logger.error(f"Video segment cut timed out ({start_time}-{end_time})")
-        return False
+        return True
     except Exception as e:
         logger.error(f"Video segment cut error: {e}")
         return False
@@ -526,41 +501,23 @@ def process_clip(
     return True
 
 
-async def export_clip(
-    clip_start: float,
-    clip_end: float,
-    input_video: int,
-    output_path: str,
-) -> str | None:
-    """Export a clip from a video database record.
+def export_clip(clip_id: int) -> str:
+    """Export a clip from the database to EXPORTS_DIR as MP4.
 
-    Cuts a video segment and exports it as MP4.
-
-    Args:
-        clip_start: Start time in seconds
-        clip_end: End time in seconds
-        input_video: Database ID of the video to export
-        output_path: Path for the output MP4 file
-
-    Returns:
-        Output path on success, None on failure
+    Phase 1: stream-copy cut of the source video (no reframing,
+    no subtitles; start snaps to the nearest keyframe).
+    Returns the output path. Raises on failure.
     """
-    # Get the video record from database
-    db = next(get_db())
+    db = SessionLocal()
     try:
-        video = db.query(Video).filter(Video.id == input_video).first()
-        if not video:
-            return None
-
-        # Cut the segment
-        success = await cut_video_segment(
-            video.original_path,
-            clip_start,
-            clip_end,
-            output_path,
-        )
-        if success:
-            return output_path
-        return None
+        clip = db.get(Clip, clip_id)
+        if clip is None:
+            raise ValueError(f"Clip {clip_id} not found")
+        video = db.get(Video, clip.video_id)
+        if video is None or not os.path.isfile(video.storage_path):
+            raise FileNotFoundError(f"Source video for clip {clip_id} is missing")
+        output_path = str(EXPORTS_DIR / f"clip_{clip.id}.mp4")
+        cut_segment(video.storage_path, clip.start_time, clip.end_time, output_path)
+        return output_path
     finally:
         db.close()
