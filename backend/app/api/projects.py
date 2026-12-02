@@ -77,6 +77,8 @@ def project_to_dict(db: Session, p: Project, include_videos: bool = False) -> di
         if latest_job
         else None
     )
+    first = db.query(Video.id).filter(Video.project_id == p.id).order_by(Video.id).first()
+    data["cover_video_id"] = first[0] if first else None    # for project thumbnails
     if include_videos:
         videos = db.query(Video).filter(Video.project_id == p.id).order_by(Video.id).all()
         data["videos"] = [

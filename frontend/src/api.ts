@@ -32,6 +32,8 @@ export interface Project {
   total_duration: number
   latest_job: Pick<JobStatus, "job_id" | "status" | "progress" | "message"> | null
   source: ProjectSource | null
+  /** first video's id, for thumbnails */
+  cover_video_id?: number | null
   videos?: VideoInfo[]
   video?: VideoInfo | null
 }
@@ -62,6 +64,8 @@ export interface Clip {
   reasons?: string[]
   /** speakers in the clip (only when speaker detection ran) */
   speakers?: number | null
+  /** keyword-based categories: funny, educational, emotional, storytelling */
+  categories?: string[]
   warning?: string
 }
 
@@ -547,6 +551,8 @@ export const api = {
   downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
 
   videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
+  videoThumbUrl: (videoId: number) => `/api/media/videos/${videoId}/thumbnail.jpg`,
+  clipThumbUrl: (clip: { id: number; start_time: number }) => `/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`,
 
   /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),

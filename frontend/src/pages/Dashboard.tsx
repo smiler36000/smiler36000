@@ -1,50 +1,70 @@
-import { useEffect, useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { useEffect, useMemo, useState } from "react"
+import { Link, useNavigate } from "react-router-dom"
 import {
-  LayoutDashboard,
   Upload,
+  MonitorPlay as Youtube,
   Sparkles,
-  Download,
   Film,
+  Download,
+  Clapperboard,
+  HardDrive,
+  ArrowRight,
+  FolderKanban,
   Activity,
-  Settings as SettingsIcon,
-  ClipboardList,
-  Play,
-  Video,
-  ChevronRight,
-  Trash2,
-  Link2,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Wand2,
+  Captions,
+  Crop,
+  Globe,
 } from "lucide-react"
-import {
-  Button,
-  Card,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-  CardContent,
-  StatCard,
-  EmptyState,
-  SectionTitle,
-  SkeletonText,
-  StatusBadge,
-  ProgressBar,
-} from "../components/ui"
-import { api, errorMessage, formatTime, type Project } from "../api"
+import { Button, StatCard, EmptyState, Skeleton, StatusBadge, ProgressBar, ScoreRing, cx } from "../components/ui"
+import { api, errorMessage, formatBytes, formatTime, type Clip, type HistoryItem, type Project, type StorageInfo } from "../api"
 
 const ACTIVE = ["pending", "transcribing", "analysing"]
+
+const timeAgo = (iso: string | null | undefined) => {
+  if (!iso) return ""
+  const d = new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").getTime()
+  const s = Math.max(0, (Date.now() - d) / 1000)
+  if (s < 60) return "just now"
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`
+  return `${Math.floor(s / 86400)} d ago`
+}
+
+/** Project cover: first video's still frame, with a graceful fallback. */
+export const ProjectThumb = ({ p, className = "" }: { p: Project; className?: string }) => {
+  const [failed, setFailed] = useState(false)
+  return (
+    <div className={cx("relative overflow-hidden bg-slate-800 bg-grid", className)}>
+      {p.cover_video_id && !failed ? (
+        <img src={api.videoThumbUrl(p.cover_video_id)} alt="" loading="lazy" onError={() => setFailed(true)} className="absolute inset-0 w-full h-full object-cover" />
+      ) : (
+        <div className="absolute inset-0 flex items-center justify-center text-slate-600">
+          <Film className="w-7 h-7" />
+        </div>
+      )}
+    </div>
+  )
+}
 
 export const Dashboard = () => {
   const navigate = useNavigate()
   const [projects, setProjects] = useState<Project[]>([])
-  const [exportedCount, setExportedCount] = useState(0)
+  const [clips, setClips] = useState<Clip[]>([])
+  const [history, setHistory] = useState<HistoryItem[]>([])
+  const [storage, setStorage] = useState<StorageInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const load = async () => {
     try {
-      const [p, exported] = await Promise.all([api.listProjects(), api.listClips({ status: "exported" })])
+      const [p, c, h] = await Promise.all([api.listProjects(), api.listClips(), api.history(30)])
       setProjects(p)
-      setExportedCount(exported.length)
+      setClips(c)
+      setHistory(h)
       setError(null)
     } catch (err) {
       setError(errorMessage(err))
@@ -55,195 +75,287 @@ export const Dashboard = () => {
 
   useEffect(() => {
     load()
-    // Refresh while something is processing
-    const t = setInterval(() => {
-      setProjects((cur) => {
-        if (cur.some((p) => p.latest_job && ACTIVE.includes(p.latest_job.status))) load()
-        return cur
-      })
-    }, 3000)
-    return () => clearInterval(t)
+    api.storage().then(setStorage).catch(() => undefined)
   }, [])
 
-  const deleteProject = async (p: Project) => {
-    if (!confirm(`Delete "${p.name}"? This removes its uploaded video, clips and exported files from disk.`)) return
-    try {
-      await api.deleteProject(p.id)
-      load()
-    } catch (err) {
-      alert(errorMessage(err))
-    }
-  }
+  // refresh while something is processing
+  const busy = projects.some((p) => p.latest_job && ACTIVE.includes(p.latest_job.status))
+  useEffect(() => {
+    if (!busy) return
+    const t = setInterval(load, 3000)
+    return () => clearInterval(t)
+  }, [busy])
 
-  const processing = projects.filter((p) => p.latest_job && ACTIVE.includes(p.latest_job.status)).length
-  const totalClips = projects.reduce((sum, p) => sum + (p.clip_count || 0), 0)
+  const stats = useMemo(() => {
+    const analysed = projects.filter((p) => p.latest_job?.status === "completed" || p.status === "ready").length
+    const exportsDone = history.filter((h) => h.kind === "export" && h.status === "completed").length
+    const visible = clips.filter((c) => c.status !== "rejected")
+    return {
+      analysed,
+      clips: visible.length,
+      approved: clips.filter((c) => c.status === "approved" || c.status === "exported").length,
+      exported: clips.filter((c) => c.status === "exported").length,
+      exportsDone,
+      hours: projects.reduce((s, p) => s + (p.total_duration || 0), 0),
+    }
+  }, [projects, clips, history])
+
+  const recentClips = useMemo(
+    () =>
+      [...clips]
+        .filter((c) => c.status !== "rejected")
+        .sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "") || b.score - a.score)
+        .slice(0, 6),
+    [clips],
+  )
+  const processing = projects.filter((p) => p.latest_job && ACTIVE.includes(p.latest_job.status))
+  const used = storage
+    ? Object.entries(storage.folders)
+        .filter(([k]) => ["uploads", "exports", "models"].includes(k))
+        .map(([k, v]) => ({ k, bytes: v.bytes }))
+    : []
 
   return (
-    <div className="text-slate-50">
-      <div className="pb-8">
-        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6 mb-8">
-          <div className="flex-1">
-            <h1 className="text-3xl font-bold text-slate-50 tracking-tight">Dashboard</h1>
-            <p className="text-slate-400 mt-1">Manage your projects and discover AI-powered video clips</p>
+    <div>
+      {/* hero */}
+      <section className="relative overflow-hidden rounded-3xl border border-white/[0.07] bg-slate-900 mb-8">
+        <div className="absolute inset-0 bg-grid opacity-60" />
+        <div className="absolute -top-24 -right-16 w-[420px] h-[420px] rounded-full bg-purple-600/25 blur-[110px]" />
+        <div className="absolute -bottom-32 left-1/3 w-[360px] h-[360px] rounded-full bg-cyan-400/10 blur-[110px]" />
+        <div className="relative p-6 sm:p-10 flex flex-col lg:flex-row lg:items-center gap-8">
+          <div className="flex-1 min-w-0">
+            <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-purple-200 bg-purple-500/10 border border-purple-400/20 rounded-full px-3 py-1 mb-4">
+              <Sparkles className="w-3.5 h-3.5" /> Free · local · private
+            </p>
+            <h1 className="text-3xl sm:text-[40px] leading-[1.1] font-semibold tracking-tight text-white">
+              Turn long videos into <span className="text-gradient">viral-ready clips</span>
+            </h1>
+            <p className="text-slate-400 mt-4 max-w-xl text-[15px] leading-relaxed">
+              ClipPilot transcribes your video, finds the strongest moments, reframes them for vertical, adds animated captions and exports, all
+              on this computer.
+            </p>
+            <div className="flex flex-wrap gap-3 mt-7">
+              <Button size="lg" variant="gradient" leftIcon={<Wand2 className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload")}>
+                Create new project
+              </Button>
+              <Button size="lg" variant="secondary" leftIcon={<Upload className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload?mode=file")}>
+                Upload video
+              </Button>
+              <Button size="lg" variant="secondary" leftIcon={<Youtube className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload?mode=youtube")}>
+                Import from YouTube
+              </Button>
+            </div>
           </div>
-          <Button leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")}>
-            New Project
-          </Button>
-        </div>
-
-        {error && (
-          <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300">{error}</div>
-        )}
-
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-          <StatCard title="Total Projects" value={projects.length} icon={LayoutDashboard} color="purple-500" />
-          <StatCard title="Total Clips" value={totalClips} icon={Film} color="blue-500" />
-          <StatCard title="Processing" value={processing} icon={Activity} color="amber-500" />
-          <StatCard title="Exported" value={exportedCount} icon={Download} color="emerald-500" />
-        </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2">
-            <SectionTitle title="Projects" subtitle="Newest first" />
-            {loading ? (
-              <div className="space-y-3">
-                {Array.from({ length: 3 }).map((_, i) => (
-                  <div key={i} className="p-4 bg-slate-800 rounded-xl border border-slate-700">
-                    <SkeletonText lines={2} />
-                  </div>
-                ))}
+          <div className="hidden xl:grid grid-cols-2 gap-3 w-[340px] shrink-0">
+            {[
+              { icon: Sparkles, t: "Moment detection", d: "Hooks, stories, Q&A" },
+              { icon: Crop, t: "Smart reframing", d: "Follows faces to 9:16" },
+              { icon: Captions, t: "Animated captions", d: "6 styles, word timing" },
+              { icon: Globe, t: "100% local", d: "Whisper + FFmpeg on D:" },
+            ].map(({ icon: Icon, t, d }) => (
+              <div key={t} className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-4 backdrop-blur-sm">
+                <Icon className="w-5 h-5 text-purple-300" />
+                <p className="text-sm font-medium text-slate-100 mt-3">{t}</p>
+                <p className="text-xs text-slate-500 mt-0.5">{d}</p>
               </div>
-            ) : projects.length === 0 ? (
-              <EmptyState
-                icon={<Video className="w-8 h-8" />}
-                title="No projects yet"
-                description="Upload your first video to start creating AI-powered clips"
-                action={
-                  <Button leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")}>
-                    Upload Video
-                  </Button>
-                }
-              />
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {error && <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-500/10 text-sm text-red-300">{error}</div>}
+
+      {/* stats */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-8">
+        <StatCard title="Videos analysed" value={loading ? "–" : stats.analysed} icon={Clapperboard} color="purple-500" hint={`${formatTime(stats.hours)} of video in ${projects.length} project(s)`} />
+        <StatCard title="Clips generated" value={loading ? "–" : stats.clips} icon={Film} color="cyan-500" hint={`${stats.approved} approved`} />
+        <StatCard title="Clips exported" value={loading ? "–" : stats.exported} icon={Download} color="emerald-500" hint={`${stats.exportsDone} export file(s) rendered`} />
+        <StatCard
+          title="Free space"
+          value={storage ? formatBytes(storage.drive.free_bytes) : "–"}
+          icon={HardDrive}
+          color="amber-500"
+          hint={storage ? `on ${storage.drive.path.replace(/\\$/, "")} of ${formatBytes(storage.drive.total_bytes)}` : "checking storage…"}
+        />
+      </div>
+
+      {/* processing now */}
+      {processing.length > 0 && (
+        <section className="surface p-5 mb-8 border-sky-400/20">
+          <div className="flex items-center gap-2 mb-4">
+            <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+            <h2 className="text-[15px] font-semibold">Processing now</h2>
+          </div>
+          <div className="space-y-4">
+            {processing.map((p) => (
+              <Link key={p.id} to={`/clip-finder?project=${p.id}`} className="block group">
+                <div className="flex items-center justify-between gap-3 mb-2">
+                  <span className="text-sm font-medium text-slate-100 truncate group-hover:text-white">{p.name}</span>
+                  <StatusBadge status={p.latest_job!.status} />
+                </div>
+                <ProgressBar value={p.latest_job!.progress} label={p.latest_job!.message || "Working"} />
+              </Link>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+        {/* recent projects */}
+        <section className="xl:col-span-2">
+          <div className="flex items-end justify-between mb-4">
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-50">Recent projects</h2>
+              <p className="text-[13px] text-slate-400 mt-0.5">Pick up where you left off</p>
+            </div>
+            <Link to="/projects" className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1">
+              All projects <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          {loading ? (
+            <div className="grid sm:grid-cols-2 gap-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-56 rounded-2xl" />
+              ))}
+            </div>
+          ) : projects.length === 0 ? (
+            <EmptyState
+              icon={<FolderKanban className="w-6 h-6" />}
+              title="No projects yet"
+              description="Upload a video with speech (a podcast, interview, talk or vlog) and ClipPilot will find the best moments."
+              action={
+                <Button variant="gradient" leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")}>
+                  Create your first project
+                </Button>
+              }
+            />
+          ) : (
+            <div className="grid sm:grid-cols-2 gap-4">
+              {projects.slice(0, 4).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => navigate(p.latest_job || p.clip_count ? `/clip-finder?project=${p.id}` : `/analyse?project=${p.id}`)}
+                  className="surface text-left overflow-hidden group transition-all hover:border-purple-400/30 hover:-translate-y-0.5"
+                >
+                  <ProjectThumb p={p} className="aspect-video" />
+                  <div className="p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <p className="text-sm font-medium text-slate-100 truncate">{p.name}</p>
+                      <StatusBadge status={p.latest_job?.status === "completed" ? "ready" : p.latest_job?.status ?? p.status} />
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1.5">
+                      {formatTime(p.total_duration)} · {p.clip_count} clip{p.clip_count === 1 ? "" : "s"} · {timeAgo(p.created_at)}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* activity + storage */}
+        <aside className="space-y-6">
+          <section className="surface p-5">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-[15px] font-semibold flex items-center gap-2">
+                <Activity className="w-4 h-4 text-slate-400" /> Activity
+              </h2>
+              <Link to="/history" className="text-xs text-slate-400 hover:text-white">
+                See all
+              </Link>
+            </div>
+            {history.length === 0 ? (
+              <p className="text-sm text-slate-500">Analyses and exports will show up here.</p>
+            ) : (
+              <ol className="space-y-3.5">
+                {history.slice(0, 6).map((h) => (
+                  <li key={`${h.kind}-${h.id}`} className="flex gap-3">
+                    <div className="mt-0.5">
+                      {h.status === "completed" ? (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      ) : ACTIVE.includes(h.status) || h.status === "processing" ? (
+                        <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+                      ) : (
+                        <XCircle className="w-4 h-4 text-slate-500" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[13px] text-slate-200 truncate">
+                        {h.kind === "analysis" ? "Analysed" : "Exported"} <span className="text-slate-400">{h.kind === "analysis" ? h.project_name : h.clip_title || "a clip"}</span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {timeAgo(h.completed_at || h.created_at)}
+                        {h.took_seconds != null && ` · took ${Math.round(h.took_seconds)} s`}
+                        {h.status !== "completed" && ` · ${h.status}`}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
+
+          <section className="surface p-5">
+            <h2 className="text-[15px] font-semibold flex items-center gap-2 mb-4">
+              <HardDrive className="w-4 h-4 text-slate-400" /> Storage on {storage?.drive.path.replace(/\\$/, "") ?? "D:"}
+            </h2>
+            {!storage ? (
+              <Skeleton className="h-16" />
             ) : (
               <div className="space-y-3">
-                {projects.map((project) => {
-                  const job = project.latest_job
-                  const active = job && ACTIVE.includes(job.status)
-                  return (
-                    <Card key={project.id} padded hover>
-                      <div className="flex items-center justify-between gap-4">
-                        <div className="flex-1 min-w-0">
-                          <h3 className="font-semibold text-slate-100 truncate">{project.name}</h3>
-                          <div className="flex items-center gap-3 mt-2 text-xs text-slate-500">
-                            <span className="flex items-center gap-1">
-                              <ClipboardList className="w-3 h-3" />
-                              {project.video_count} video{project.video_count === 1 ? "" : "s"}
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <Play className="w-3 h-3" />
-                              {project.clip_count} clips
-                            </span>
-                            <span className="flex items-center gap-1">
-                              <Video className="w-3 h-3" />
-                              {formatTime(project.total_duration)}
-                            </span>
-                            {project.source && (
-                              <a
-                                href={project.source.url}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title={`Source (reference only): ${project.source.title || project.source.url}`}
-                                className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
-                              >
-                                <Link2 className="w-3 h-3" />
-                                {project.source.type === "url" ? "Link source" : "YouTube source"}
-                              </a>
-                            )}
-                          </div>
-                          {active && job && (
-                            <div className="mt-3">
-                              <ProgressBar value={job.progress} />
-                              <p className="text-xs text-slate-500 mt-1">{job.message}</p>
-                            </div>
-                          )}
-                          {job?.status === "failed" && <p className="text-xs text-red-400 mt-2 line-clamp-2">{job.message}</p>}
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <StatusBadge status={project.status} />
-                          <button
-                            onClick={() => deleteProject(project)}
-                            className="p-2 rounded-lg bg-slate-700 hover:bg-red-600 text-slate-400 hover:text-white transition-colors"
-                            title="Delete project"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => navigate(job ? `/clip-finder?project=${project.id}` : `/analyse?project=${project.id}`)}
-                            className="p-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-400 hover:text-white transition-colors"
-                            title="Open in Clip Finder"
-                          >
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </div>
-                    </Card>
-                  )
-                })}
+                {used.map((u) => (
+                  <div key={u.k} className="flex items-center justify-between text-[13px]">
+                    <span className="text-slate-400 capitalize">{u.k === "uploads" ? "Source videos" : u.k === "exports" ? "Exported clips" : "AI models"}</span>
+                    <span className="text-slate-200 tabular-nums">{formatBytes(u.bytes)}</span>
+                  </div>
+                ))}
+                <div className="pt-3 border-t border-white/[0.06] flex items-center justify-between text-[13px]">
+                  <span className="text-slate-400">Free</span>
+                  <span className="text-emerald-300 tabular-nums">{formatBytes(storage.drive.free_bytes)}</span>
+                </div>
               </div>
             )}
-          </div>
-
-          <div className="lg:col-span-1 space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Quick Actions</CardTitle>
-                <CardDescription>Create and manage your video clips</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-3">
-                  <Button leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")} className="w-full">
-                    Upload Video
-                  </Button>
-                  <Button leftIcon={<Sparkles className="w-4 h-4" />} onClick={() => navigate("/clip-finder")} variant="outline" className="w-full">
-                    AI Clip Finder
-                  </Button>
-                  <Button leftIcon={<Download className="w-4 h-4" />} onClick={() => navigate("/export")} variant="outline" className="w-full">
-                    View Exports
-                  </Button>
-                  <Button leftIcon={<SettingsIcon className="w-4 h-4" />} onClick={() => navigate("/settings")} variant="outline" className="w-full">
-                    Settings
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader>
-                <CardTitle>How it works</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {[
-                    ["Upload Video", "MP4, MOV, MKV or WebM, up to 2 GB. Stored on D:."],
-                    ["AI Analysis", "Whisper transcribes locally, then the best 15–60 s moments are scored."],
-                    ["Edit & Export", "Trim, approve, then export vertical clips with captions."],
-                  ].map(([title, text], i) => (
-                    <div key={title} className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-lg bg-purple-600/20 text-purple-500 flex items-center justify-center shrink-0">
-                        <span className="text-[10px] font-bold">{i + 1}</span>
-                      </div>
-                      <div>
-                        <h4 className="font-medium text-slate-100">{title}</h4>
-                        <p className="text-xs text-slate-500 mt-1">{text}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </div>
-        </div>
+          </section>
+        </aside>
       </div>
+
+      {/* recent clips */}
+      {recentClips.length > 0 && (
+        <section className="mt-10">
+          <div className="flex items-end justify-between mb-4">
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-50">Recent clips</h2>
+              <p className="text-[13px] text-slate-400 mt-0.5">Jump straight into the editor</p>
+            </div>
+            <Link to="/clip-finder" className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1">
+              Clip Finder <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-4">
+            {recentClips.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => navigate(`/clip-editor?project=${c.project_id}&clip=${c.id}`)}
+                className="group text-left"
+              >
+                <div className="relative aspect-[9/12] rounded-xl overflow-hidden bg-slate-800 ring-1 ring-white/[0.06] group-hover:ring-purple-400/40 transition">
+                  <img src={api.clipThumbUrl(c)} alt="" loading="lazy" className="absolute inset-0 w-full h-full object-cover" />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-transparent" />
+                  <div className="absolute top-2 right-2">
+                    <ScoreRing score={c.score} size={34} />
+                  </div>
+                  <span className="absolute bottom-2 left-2 text-[11px] font-medium text-white/90 bg-black/50 rounded px-1.5 py-0.5 tabular-nums">
+                    {formatTime(c.duration)}
+                  </span>
+                </div>
+                <p className="text-[13px] text-slate-200 mt-2 line-clamp-2 leading-snug group-hover:text-white">{c.title || `Clip ${c.id}`}</p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   )
 }
