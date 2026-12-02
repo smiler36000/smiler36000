@@ -134,6 +134,8 @@ class Clip(Base):
     reframe_cache = Column(JSON, nullable=True)
     # Why the clip was suggested: score breakdown + plain-language reasons
     score_details = Column(JSON, nullable=True)
+    # Suggested titles, description, hashtags (offline or local AI); user edits saved here
+    social_metadata = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -204,6 +206,7 @@ _ADDED_COLUMNS = {
         "caption_settings": "JSON",
         "reframe_cache": "JSON",
         "score_details": "JSON",
+        "social_metadata": "JSON",
     },
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",
