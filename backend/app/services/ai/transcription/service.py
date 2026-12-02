@@ -51,6 +51,38 @@ def _load_wav_16k(path: str):
     return audio
 
 
+ENVELOPE_HOP_SECONDS = 0.25
+
+
+def audio_envelope(audio, sample_rate: int = 16000) -> dict:
+    """Loudness (RMS in dBFS) every 0.25 s, from samples already in memory.
+    Used by clip detection to find lively passages and dead air."""
+    import numpy as np
+
+    hop = int(sample_rate * ENVELOPE_HOP_SECONDS)
+    n = len(audio) // hop
+    if n == 0:
+        return {"hop": ENVELOPE_HOP_SECONDS, "db": []}
+    frames = np.asarray(audio[: n * hop], dtype=np.float32).reshape(n, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1)) + 1e-9
+    db = np.clip(20 * np.log10(rms), -90, 0)
+    return {"hop": ENVELOPE_HOP_SECONDS, "db": [round(float(x), 1) for x in db]}
+
+
+def audio_envelope_for_video(video_path: str) -> dict:
+    """Extract the audio (FFmpeg, to TEMP_DIR on D:) and measure loudness,
+    without running Whisper. For transcripts saved before Phase 3."""
+    path = str(TEMP_DIR / f"audio_{uuid.uuid4().hex}.wav")
+    try:
+        extract_audio_wav(video_path, path)
+        return audio_envelope(_load_wav_16k(path))
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 class TranscriptionCancelled(Exception):
     """Raised when the progress callback asks to stop."""
 
@@ -120,6 +152,7 @@ class TranscriptionService:
             # PyAV, whose current release rejects an argument faster-whisper
             # 1.2.1 passes. FFmpeg already produced 16 kHz mono PCM.
             audio = _load_wav_16k(audio_path)
+            envelope = audio_envelope(audio)
             segments_iter, info = model.transcribe(
                 audio,
                 language=self.language,
@@ -151,6 +184,7 @@ class TranscriptionService:
                 "duration": round(total, 2),
                 "segments": segment_list,
                 "word_timestamps": word_timestamps,
+                "audio_features": envelope,
             }
             logger.info(
                 f"Transcription complete: {len(segment_list)} segments, "

@@ -103,6 +103,8 @@ class Transcript(Base):
     word_timestamps = Column(JSON, nullable=True)
     # Model that produced this transcript (NULL = made before this was recorded; all were "tiny")
     whisper_model = Column(String(20), nullable=True)
+    # Loudness envelope {"hop": 0.25, "db": [...]} for clip detection
+    audio_features = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -130,6 +132,8 @@ class Clip(Base):
     caption_settings = Column(JSON, nullable=True)
     # Cached face/scene analysis for smart reframing (recomputed if the clip changes)
     reframe_cache = Column(JSON, nullable=True)
+    # Why the clip was suggested: score breakdown + plain-language reasons
+    score_details = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -199,6 +203,7 @@ _ADDED_COLUMNS = {
         "caption_words": "JSON",
         "caption_settings": "JSON",
         "reframe_cache": "JSON",
+        "score_details": "JSON",
     },
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",
@@ -206,6 +211,7 @@ _ADDED_COLUMNS = {
     },
     "transcripts": {
         "whisper_model": "VARCHAR(20)",
+        "audio_features": "JSON",
     },
 }
 

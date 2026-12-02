@@ -5,7 +5,7 @@ runs on the single worker thread; poll its status with GET .../status.
 """
 
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.concurrency import run_in_threadpool
@@ -17,7 +17,7 @@ from app.api.projects import ACTIVE_JOB_STATES
 from app.services.estimate import estimate_analysis, queue_ahead
 from app.services.pipeline import process_options
 from app.services.video.service import FFmpegError, probe_video
-from app.settings_store import load_settings
+from app.settings_store import LENGTH_PRESETS, load_settings
 from app.utils.job_manager import job_manager
 
 # Codecs/containers a Chromium-based browser can normally play
@@ -28,6 +28,8 @@ _BROWSER_EXT = {".mp4", ".webm", ".mov"}
 
 class StartRequest(BaseModel):
     retranscribe: bool = False
+    # None = use Settings; or a preset from settings_store.LENGTH_PRESETS
+    length_preset: Optional[Literal["short", "medium", "long"]] = None
 
 router = APIRouter(tags=["process"])
 
@@ -105,6 +107,7 @@ async def analysis_preview(project_id: int, retranscribe: bool = False, db: Sess
         "estimate": estimate_analysis(db, project, videos, settings.whisper_model, retranscribe),
         "queue_ahead": queue_ahead(db, exclude_project=project_id),
         "existing_clips": {"total": len(clips), "replaceable": replaceable, "kept": len(clips) - replaceable},
+        "length_presets": {k: v["label"] for k, v in LENGTH_PRESETS.items()},
         "settings": {
             "min_clip_duration": settings.min_clip_duration,
             "max_clip_duration": settings.max_clip_duration,
@@ -146,8 +149,14 @@ def start_processing(project_id: int, body: Optional[StartRequest] = None, db: S
     db.commit()
     db.refresh(job)
 
+    opts = {}
     if body is not None and body.retranscribe:
-        process_options[job.id] = {"retranscribe": True}
+        opts["retranscribe"] = True
+    if body is not None and body.length_preset:
+        preset = LENGTH_PRESETS[body.length_preset]
+        opts["durations"] = {k: v for k, v in preset.items() if k != "label"}
+    if opts:
+        process_options[job.id] = opts
     job_manager.submit("process", job.id)
     return {**job_to_dict(job), "message": "Processing queued"}
 
