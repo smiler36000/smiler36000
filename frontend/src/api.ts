@@ -99,6 +99,76 @@ export interface YouTubeValidation {
   links?: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
 }
 
+export interface AnalysisPreviewVideo {
+  id: number
+  filename: string
+  duration: number
+  file_size: number
+  width: number | null
+  height: number | null
+  video_codec: string | null
+  audio_codec: string | null
+  has_audio: boolean
+  file_ok: boolean
+  browser_playable_likely: boolean
+  stream_url: string
+  thumbnail_url: string
+}
+
+export interface AnalysisEstimate {
+  seconds: number
+  low: number
+  high: number
+  basis: "history" | "measured_default" | "rough_default" | "transcript_reused"
+  history_samples: number
+  rate_per_video_second: number
+  transcript_reusable: boolean
+  model: string
+  model_downloaded: boolean
+  model_download_mb: number | null
+}
+
+export interface AnalysisPreview {
+  project_id: number
+  title: string
+  project_name: string
+  source: { url: string; title: string | null } | null
+  total_duration: number
+  videos: AnalysisPreviewVideo[]
+  can_analyse: boolean
+  already_running_job: number | null
+  estimate: AnalysisEstimate
+  queue_ahead: { analyses: number; exports: number }
+  existing_clips: { total: number; replaceable: number; kept: number }
+  settings: { min_clip_duration: number; max_clip_duration: number; max_clips: number }
+}
+
+export interface HistoryItem {
+  kind: "analysis" | "export"
+  id: number
+  project_id: number | null
+  project_name: string
+  status: string
+  message: string | null
+  created_at: string
+  completed_at: string | null
+  took_seconds: number | null
+  // analysis
+  whisper_model?: string | null
+  transcript_reused?: boolean
+  video_seconds?: number | null
+  // export
+  clip_id?: number
+  clip_title?: string | null
+  aspect_ratio?: string | null
+  file_exists?: boolean
+}
+
+export interface StorageInfo {
+  folders: Record<string, { path: string; bytes: number; files: number }>
+  drive: { path: string; free_bytes: number; total_bytes: number }
+}
+
 export interface Settings {
   whisper_model: "tiny" | "base" | "small"
   min_clip_duration: number
@@ -199,7 +269,12 @@ export const api = {
       xhr.send(form)
     }),
 
-  startProcessing: (projectId: number) => request<JobStatus>(`/api/process/${projectId}`, { method: "POST" }),
+  /** What the "Ready to analyse" screen shows. Starts nothing. */
+  analysisPreview: (projectId: number, retranscribe = false) =>
+    request<AnalysisPreview>(`/api/process/preview/${projectId}${retranscribe ? "?retranscribe=true" : ""}`),
+  /** Only called when the user presses "Start AI Analysis". */
+  startProcessing: (projectId: number, opts: { retranscribe?: boolean } = {}) =>
+    request<JobStatus>(`/api/process/${projectId}`, json("POST", { retranscribe: !!opts.retranscribe })),
   jobStatus: (jobId: number) => request<JobStatus>(`/api/process/${jobId}/status`),
   cancelJob: (jobId: number) => request<{ message: string }>(`/api/process/${jobId}/cancel`, { method: "POST" }),
 
@@ -227,6 +302,9 @@ export const api = {
   /** Checks a YouTube link and looks up its public title. Never downloads anything. */
   validateYoutube: (url: string, lookup = true) =>
     request<YouTubeValidation>("/api/sources/youtube/validate", json("POST", { url, lookup })),
+
+  history: (limit = 100) => request<HistoryItem[]>(`/api/history?limit=${limit}`),
+  storage: () => request<StorageInfo>("/api/storage"),
 
   getSettings: () => request<Settings>("/api/settings"),
   saveSettings: (changes: Partial<Settings>) => request<Settings>("/api/settings", json("PUT", changes)),

@@ -1,0 +1,243 @@
+import { useEffect, useState } from "react"
+import { useNavigate, useSearchParams } from "react-router-dom"
+import { Sparkles, X, Clock, Film, AlertCircle, Info, ImageOff, Link2 } from "lucide-react"
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, Toggle } from "../components/ui"
+import { api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo } from "../api"
+
+/** "about 40 s", "about 3 min" */
+const approx = (s: number) => (s < 90 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60)} min`)
+const range = (lo: number, hi: number) => (hi < 90 ? `${lo}–${hi} s` : `${Math.max(1, Math.round(lo / 60))}–${Math.max(1, Math.round(hi / 60))} min`)
+
+/** Video preview with a still-image fallback for formats the browser can't play. */
+const Preview = ({ v }: { v: AnalysisPreviewVideo }) => {
+  const [useStill, setUseStill] = useState(!v.browser_playable_likely)
+  const [stillFailed, setStillFailed] = useState(false)
+
+  if (useStill) {
+    return (
+      <div>
+        <div className="bg-black rounded-xl overflow-hidden aspect-video flex items-center justify-center">
+          {stillFailed ? (
+            <div className="text-slate-500 text-sm flex flex-col items-center gap-2">
+              <ImageOff className="w-8 h-8" /> No preview image available
+            </div>
+          ) : (
+            <img src={v.thumbnail_url} alt="Still frame from the video" className="w-full h-full object-contain" onError={() => setStillFailed(true)} />
+          )}
+        </div>
+        <p className="text-xs text-amber-300 mt-2 flex gap-2">
+          <Info className="w-4 h-4 shrink-0" />
+          This video ({v.video_codec ?? "unknown format"}) can't play in the browser, so a still image is shown. Analysis and export still work.
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="bg-black rounded-xl overflow-hidden aspect-video">
+      <video
+        src={v.stream_url}
+        poster={v.thumbnail_url}
+        controls
+        preload="metadata"
+        className="w-full h-full object-contain"
+        onError={() => setUseStill(true)}
+        // Some codecs load audio but no picture: fall back to the still image
+        onLoadedMetadata={(e) => e.currentTarget.videoWidth === 0 && setUseStill(true)}
+      />
+    </div>
+  )
+}
+
+export const AnalysisConfirm = () => {
+  const navigate = useNavigate()
+  const [params] = useSearchParams()
+  const projectId = parseInt(params.get("project") || "0")
+  const [data, setData] = useState<AnalysisPreview | null>(null)
+  const [retranscribe, setRetranscribe] = useState(false)
+  const [starting, setStarting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!projectId) return
+    api
+      .analysisPreview(projectId, retranscribe)
+      .then((d) => {
+        setData(d)
+        setError(null)
+      })
+      .catch((e) => setError(errorMessage(e)))
+  }, [projectId, retranscribe])
+
+  const start = async () => {
+    setStarting(true)
+    setError(null)
+    try {
+      await api.startProcessing(projectId, { retranscribe })
+      navigate(`/clip-finder?project=${projectId}`)
+    } catch (e) {
+      setError(errorMessage(e))
+      setStarting(false)
+    }
+  }
+
+  // Cancel: nothing starts and the imported video stays in its project
+  const cancel = () => navigate(`/clip-finder?project=${projectId}`)
+
+  if (!projectId) {
+    return (
+      <div className="text-slate-50">
+        <h1 className="text-3xl font-bold">Ready to analyse</h1>
+        <p className="text-slate-400 mt-2">Open a project to analyse it.</p>
+      </div>
+    )
+  }
+  if (!data) {
+    return <div className="text-slate-50 max-w-xl">{error ? <p className="text-red-400">{error}</p> : <SkeletonText lines={5} />}</div>
+  }
+
+  const est = data.estimate
+  const noAudio = data.videos.some((v) => !v.has_audio)
+  const badFile = data.videos.some((v) => !v.file_ok)
+  const basisText = {
+    history: `Based on ${est.history_samples} previous analys${est.history_samples === 1 ? "is" : "es"} on this computer.`,
+    measured_default: "Based on a test run on this laptop; it becomes more accurate as you analyse more videos.",
+    rough_default: `Rough estimate: the "${est.model}" model hasn't been used on this computer yet.`,
+    transcript_reused: "The saved transcript will be reused, so only clip finding runs.",
+  }[est.basis]
+
+  return (
+    <div className="text-slate-50 pb-8 max-w-5xl">
+      <h1 className="text-3xl font-bold tracking-tight">Ready to analyse</h1>
+      <p className="text-slate-400 mt-1 mb-6">Check the video, then start AI analysis. Nothing runs until you press Start.</p>
+
+      {error && (
+        <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300 flex gap-3">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          {error}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+        <div className="lg:col-span-3 space-y-4">
+          {data.videos.map((v) => (
+            <Preview key={v.id} v={v} />
+          ))}
+        </div>
+
+        <div className="lg:col-span-2 space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="break-words">{data.title}</CardTitle>
+              <CardDescription>
+                {data.title !== data.project_name ? `Project: ${data.project_name}` : "Project"}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <dl className="space-y-3 text-sm">
+                <div className="flex items-center gap-3">
+                  <Film className="w-4 h-4 text-slate-500" />
+                  <dt className="text-slate-400 w-24">Duration</dt>
+                  <dd className="text-slate-100">{formatTime(data.total_duration)}</dd>
+                </div>
+                {data.videos.map((v) => (
+                  <div key={v.id} className="flex items-start gap-3">
+                    <span className="w-4" />
+                    <dt className="text-slate-400 w-24">File</dt>
+                    <dd className="text-slate-300 text-xs break-all">
+                      {v.filename} · {v.width && v.height ? `${v.width}×${v.height} · ` : ""}
+                      {formatBytes(v.file_size)}
+                    </dd>
+                  </div>
+                ))}
+                {data.source && (
+                  <div className="flex items-start gap-3">
+                    <Link2 className="w-4 h-4 text-slate-500 mt-0.5" />
+                    <dt className="text-slate-400 w-24">Source</dt>
+                    <dd className="text-xs break-all">
+                      <a href={data.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:text-purple-300 underline">
+                        {data.source.title || data.source.url}
+                      </a>
+                    </dd>
+                  </div>
+                )}
+                <div className="flex items-start gap-3">
+                  <Clock className="w-4 h-4 text-slate-500 mt-0.5" />
+                  <dt className="text-slate-400 w-24">Estimated time</dt>
+                  <dd>
+                    <span className="text-slate-100">{approx(est.seconds)}</span>
+                    <span className="text-slate-500 text-xs"> (likely {range(est.low, est.high)})</span>
+                    <p className="text-xs text-slate-500 mt-1">{basisText}</p>
+                  </dd>
+                </div>
+              </dl>
+
+              <ul className="mt-4 space-y-2 text-xs text-slate-400 list-disc pl-5">
+                <li>
+                  Whisper model: <b className="text-slate-300">{est.model}</b> (change in Settings).{" "}
+                  {!est.model_downloaded && (
+                    <span className="text-amber-300">
+                      First use downloads it (~{est.model_download_mb} MB) to D:; that download time isn't included above.
+                    </span>
+                  )}
+                </li>
+                {(data.queue_ahead.analyses > 0 || data.queue_ahead.exports > 0) && (
+                  <li className="text-amber-300">
+                    Waits for {data.queue_ahead.analyses} analysis and {data.queue_ahead.exports} export job(s) already queued (one job runs at a time
+                    to stay within 8 GB of RAM).
+                  </li>
+                )}
+                <li>
+                  Finds up to {data.settings.max_clips} clips of {data.settings.min_clip_duration}–{data.settings.max_clip_duration} s.
+                </li>
+                {data.existing_clips.total > 0 && (
+                  <li>
+                    Re-analysis: {data.existing_clips.replaceable} untouched suggestion(s) will be replaced; {data.existing_clips.kept} clip(s) you
+                    approved, rejected, edited or exported are kept.
+                  </li>
+                )}
+              </ul>
+
+              {(est.transcript_reusable || retranscribe) && (
+                <div className="mt-4">
+                  <Toggle
+                    label="Transcribe again"
+                    description="Off: reuse the saved transcript (much faster)"
+                    checked={retranscribe}
+                    onChange={setRetranscribe}
+                    disabled={starting}
+                  />
+                </div>
+              )}
+
+              {noAudio && (
+                <p className="mt-4 text-sm text-amber-300 flex gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  This video has no audio track, so there's no speech to analyse. Import a version with sound.
+                </p>
+              )}
+              {badFile && <p className="mt-4 text-sm text-red-400">The video file can't be read. Try uploading it again.</p>}
+              {data.already_running_job && (
+                <p className="mt-4 text-sm text-blue-300">
+                  Analysis is already running for this project.{" "}
+                  <button className="underline" onClick={() => navigate(`/clip-finder?project=${projectId}`)}>
+                    Watch progress
+                  </button>
+                </p>
+              )}
+
+              <div className="flex gap-3 mt-6">
+                <Button leftIcon={<Sparkles className="w-4 h-4" />} onClick={start} disabled={!data.can_analyse || starting} isLoading={starting} className="flex-1">
+                  Start AI Analysis
+                </Button>
+                <Button leftIcon={<X className="w-4 h-4" />} variant="outline" onClick={cancel} disabled={starting}>
+                  Cancel
+                </Button>
+              </div>
+              <p className="text-xs text-slate-500 mt-3">Cancel keeps the video in this project. You can start analysis later.</p>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
+    </div>
+  )
+}

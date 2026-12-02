@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 import { Upload as UploadIcon, File, Trash2 as Trash, AlertCircle, ChevronRight, Link2, HardDrive } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar, Toggle, Tabs } from "../components/ui"
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar, Tabs } from "../components/ui"
 import { YouTubeSource, type ConfirmedSource } from "../components/YouTubeSource"
 import { api, errorMessage, formatBytes, type Project } from "../api"
 
@@ -17,7 +17,6 @@ export const Upload = () => {
   const [projectId, setProjectId] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
-  const [autoAnalyse, setAutoAnalyse] = useState(true)
   // "file": plain PC upload (unchanged). "youtube": same upload, plus the
   // YouTube link saved as the project's source. Nothing is downloaded.
   const [mode, setMode] = useState<"file" | "youtube">("file")
@@ -57,16 +56,9 @@ export const Upload = () => {
         },
         src,
       )
-      if (!result.has_audio) {
-        // No speech to transcribe: don't start an analysis that can only fail
-        navigate(`/clip-finder?project=${result.project_id}&notice=no_audio`)
-        return
-      }
-      if (autoAnalyse) {
-        setStage("starting")
-        await api.startProcessing(result.project_id)
-      }
-      navigate(`/clip-finder?project=${result.project_id}`)
+      // Never start analysis here: the user reviews the video on the
+      // "Ready to analyse" screen and starts it explicitly (or cancels).
+      navigate(`/analyse?project=${result.project_id}`)
     } catch (err) {
       setError(errorMessage(err))
       setStage("idle")
@@ -186,15 +178,10 @@ export const Upload = () => {
                   </div>
                 )}
 
-                <div className="mt-6">
-                  <Toggle
-                    label="Start AI analysis after upload"
-                    description="Transcribe with Whisper and find the best clips"
-                    checked={autoAnalyse}
-                    onChange={setAutoAnalyse}
-                    disabled={busy}
-                  />
-                </div>
+                <p className="mt-6 text-xs text-slate-500">
+                  After the upload you'll see the video, its length and an estimated processing time. AI analysis only starts when you press
+                  Start AI Analysis.
+                </p>
 
                 <Button
                   leftIcon={<UploadIcon className="w-4 h-4" />}

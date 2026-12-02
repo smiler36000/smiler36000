@@ -6,6 +6,8 @@ import { ClipFinder } from "./pages/ClipFinder"
 import { ClipEditor } from "./pages/ClipEditor"
 import { Export } from "./pages/Export"
 import { Settings } from "./pages/Settings"
+import { AnalysisConfirm } from "./pages/AnalysisConfirm"
+import { History } from "./pages/History"
 
 function App() {
   return (
@@ -18,6 +20,8 @@ function App() {
           <Route path="/clip-editor" element={<ClipEditor />} />
           <Route path="/export" element={<Export />} />
           <Route path="/settings" element={<Settings />} />
+          <Route path="/analyse" element={<AnalysisConfirm />} />
+          <Route path="/history" element={<History />} />
         </Routes>
       </Layout>
     </BrowserRouter>
