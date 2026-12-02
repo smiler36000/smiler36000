@@ -16,8 +16,11 @@ def _with_info(s: Settings) -> dict:
         encoder = detect_encoder()
     except Exception as e:  # report, don't fail the settings page
         encoder = f"none ({e})"
+    from app.services.video.subtitles import CAPTION_STYLES
+
     return {
         **s.model_dump(),
+        "caption_styles": {k: v["label"] for k, v in CAPTION_STYLES.items()},
         "info": {
             "storage": str(CLIPPILOT_STORAGE),
             "uploads_dir": str(UPLOADS_DIR),

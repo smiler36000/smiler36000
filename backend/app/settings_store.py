@@ -36,6 +36,12 @@ class Settings(BaseModel):
     aspect_ratio: AspectRatio = "9:16"
     burn_subtitles: bool = True
     video_quality: Quality = "medium"
+    # Caption defaults (each clip can override them in the Clip Editor)
+    caption_style: Literal["clean", "highlight", "pop", "boxed", "bold", "minimal"] = "highlight"
+    caption_position: Literal["bottom", "middle", "top"] = "bottom"
+    caption_size: Literal["small", "medium", "large"] = "medium"
+    caption_uppercase: bool = False
+    caption_keywords: bool = True
 
     @model_validator(mode="after")
     def _check_durations(self):

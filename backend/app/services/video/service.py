@@ -376,9 +376,16 @@ def export_clip(
     aspect: str = "9:16",
     burn_subtitles: bool = True,
     quality: str = "medium",
+    caption_options: Optional[dict] = None,
+    save_srt: bool = True,
 ) -> str:
-    """Render a clip from the database into EXPORTS_DIR. Returns the path."""
-    from app.database import Transcript  # local import: avoid cycles
+    """Render a clip from the database into EXPORTS_DIR. Returns the path.
+
+    Captions use the clip's edited words if any, otherwise the transcript,
+    styled with caption_options (merged over the clip's / default settings).
+    A matching .srt caption file is saved next to the MP4 when save_srt."""
+    from app.services.captions import caption_options_for, caption_words_for
+    from app.services.video.subtitles import caption_cues, to_srt
 
     db = SessionLocal()
     try:
@@ -389,19 +396,28 @@ def export_clip(
         if video is None or not os.path.isfile(video.storage_path):
             raise FileNotFoundError(f"Source video for clip {clip_id} is missing")
 
+        words, segments, _edited = caption_words_for(db, clip)
         ass_text = None
         if burn_subtitles:
-            t = db.query(Transcript).filter(Transcript.video_id == video.id).first()
-            if t is not None:
-                w, h = ASPECT_SIZES[aspect]
-                ass_text = build_ass(clip.start_time, clip.end_time, w, h,
-                                     words=t.word_timestamps, segments=t.segments)
+            w, h = ASPECT_SIZES[aspect]
+            options = caption_options_for(clip, caption_options)
+            ass_text = build_ass(clip.start_time, clip.end_time, w, h,
+                                 words=words, segments=segments, options=options)
 
         EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}.mp4"
         output_path = str(EXPORTS_DIR / name)
         render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR))
+
+        if save_srt:
+            cues = caption_cues(words, clip.start_time, clip.end_time)
+            if cues:
+                srt_path = os.path.splitext(output_path)[0] + ".srt"
+                tmp = _temp_output(srt_path)
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(to_srt(cues))
+                _finish_output(tmp, srt_path)
         return output_path
     finally:
         db.close()

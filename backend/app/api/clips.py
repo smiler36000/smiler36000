@@ -16,6 +16,17 @@ from sqlalchemy.orm import Session
 from app.config import MIN_CLIP_DURATION, MAX_CLIP_DURATION
 from app.database import get_db, Clip, Export, Transcript, Video
 from app.services.ai.clip_detection import text_for_range, ClipDetectionService
+import time
+
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response
+
+from app.config import TEMP_DIR
+from app.services.captions import caption_options_for, caption_words_for, words_in_clip
+from app.services.video.service import ASPECT_SIZES, FFmpegError, render_clip
+from app.services.video.subtitles import CAPTION_STYLES, CaptionOptions, build_ass, caption_cues, to_srt, to_vtt
+
+PREVIEWS_DIR = TEMP_DIR / "previews"
 
 router = APIRouter(tags=["clips"])
 
@@ -143,3 +154,141 @@ def delete_clip(clip_id: int, db: Session = Depends(get_db)):
             os.remove(path)
 
     return {"message": "Clip deleted successfully"}
+
+
+# ---------------------------------------------------------------- captions
+
+class CaptionWord(BaseModel):
+    word: str
+    start: float
+    end: float
+
+
+class CaptionWordsUpdate(BaseModel):
+    words: list[CaptionWord]
+
+
+def _get_clip(db: Session, clip_id: int) -> Clip:
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    return clip
+
+
+@router.get("/{clip_id}/captions")
+def get_captions(clip_id: int, db: Session = Depends(get_db)):
+    """The words captioned in this clip (edited version if any) and the
+    caption style options that will be used."""
+    clip = _get_clip(db, clip_id)
+    words, _segments, edited = caption_words_for(db, clip)
+    return {
+        "clip_id": clip.id,
+        "edited": edited,
+        "words": words_in_clip(words, clip.start_time, clip.end_time),
+        "options": caption_options_for(clip).to_dict(),
+        "styles": {k: v["label"] for k, v in CAPTION_STYLES.items()},
+    }
+
+
+@router.put("/{clip_id}/captions")
+def save_caption_words(clip_id: int, body: CaptionWordsUpdate, db: Session = Depends(get_db)):
+    """Save corrected caption text. Timings must stay inside the clip and in
+    order; empty words are dropped. Re-analysis keeps edited clips."""
+    clip = _get_clip(db, clip_id)
+    if len(body.words) > 5000:
+        raise HTTPException(status_code=400, detail="Too many words")
+    cleaned, last = [], -1.0
+    for w in body.words:
+        text = " ".join(w.word.split())[:60]
+        if not text:
+            continue
+        if w.end < w.start or w.start < clip.start_time - 1 or w.end > clip.end_time + 1:
+            raise HTTPException(status_code=400, detail=f"Word '{text}' has timings outside the clip")
+        if w.start < last - 0.01:
+            raise HTTPException(status_code=400, detail="Words must be in time order")
+        last = w.start
+        cleaned.append({"word": text, "start": round(w.start, 2), "end": round(w.end, 2)})
+    # Keep transcript words outside the clip so a later trim doesn't lose them
+    words, _s, _e = caption_words_for(db, clip)
+    outside = [w for w in words or [] if w.get("end", 0) <= clip.start_time or w.get("start", 0) >= clip.end_time]
+    clip.caption_words = sorted(outside + cleaned, key=lambda w: w["start"])
+    clip.user_edited = True
+    db.commit()
+    return get_captions(clip_id, db)
+
+
+@router.delete("/{clip_id}/captions")
+def reset_caption_words(clip_id: int, db: Session = Depends(get_db)):
+    """Discard caption edits and go back to the transcript."""
+    clip = _get_clip(db, clip_id)
+    clip.caption_words = None
+    db.commit()
+    return get_captions(clip_id, db)
+
+
+@router.put("/{clip_id}/caption-settings")
+def save_caption_settings(clip_id: int, options: dict, db: Session = Depends(get_db)):
+    """Remember caption style options for this clip."""
+    clip = _get_clip(db, clip_id)
+    clip.caption_settings = CaptionOptions.from_dict({**caption_options_for(clip).to_dict(), **options}).to_dict()
+    db.commit()
+    return {"options": clip.caption_settings}
+
+
+@router.get("/{clip_id}/captions.{fmt}")
+def download_captions(clip_id: int, fmt: Literal["srt", "vtt"], db: Session = Depends(get_db)):
+    """Caption file for the clip (times start at 0, like the exported video)."""
+    clip = _get_clip(db, clip_id)
+    words, _s, _e = caption_words_for(db, clip)
+    cues = caption_cues(words, clip.start_time, clip.end_time)
+    if not cues:
+        raise HTTPException(status_code=404, detail="No speech in this clip to caption")
+    body = to_srt(cues) if fmt == "srt" else to_vtt(cues)
+    name = f"clip_{clip.id}.{fmt}"
+    media = "application/x-subrip" if fmt == "srt" else "text/vtt"
+    return Response(body, media_type=f"{media}; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+class CaptionPreviewRequest(BaseModel):
+    options: Optional[dict] = None
+    aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
+    seconds: float = 6.0
+
+
+@router.post("/{clip_id}/caption-preview")
+async def caption_preview(clip_id: int, body: CaptionPreviewRequest, db: Session = Depends(get_db)):
+    """Render a short real preview (first few seconds of speech, low quality)
+    with the given caption options. Saved in ClipPilotData/temp/previews."""
+    clip = _get_clip(db, clip_id)
+    video = db.get(Video, clip.video_id)
+    if not video or not os.path.isfile(video.storage_path):
+        raise HTTPException(status_code=404, detail="Source video missing")
+    words, segments, _e = caption_words_for(db, clip)
+    in_clip = words_in_clip(words, clip.start_time, clip.end_time)
+    start = max(clip.start_time, (in_clip[0]["start"] - 0.3) if in_clip else clip.start_time)
+    end = min(clip.end_time, start + max(2.0, min(body.seconds, 10.0)))
+    options = caption_options_for(clip, body.options)
+    w, h = ASPECT_SIZES[body.aspect_ratio]
+    ass = build_ass(start, end, w, h, words=words, segments=segments, options=options)
+    PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+    out = PREVIEWS_DIR / f"clip_{clip.id}.mp4"
+    t0 = time.time()
+    try:
+        await run_in_threadpool(
+            render_clip, video.storage_path, start, end, str(out),
+            aspect=body.aspect_ratio, quality="low", ass_text=ass, work_dir=str(TEMP_DIR),
+        )
+    except FFmpegError as e:
+        raise HTTPException(status_code=500, detail=f"Preview render failed: {e}")
+    return {"url": f"/api/clips/{clip.id}/caption-preview.mp4?v={int(time.time())}",
+            "render_seconds": round(time.time() - t0, 1), "options": options.to_dict(),
+            "has_captions": ass is not None}
+
+
+@router.get("/{clip_id}/caption-preview.mp4")
+def caption_preview_file(clip_id: int):
+    path = PREVIEWS_DIR / f"clip_{clip_id}.mp4"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No preview rendered yet")
+    return FileResponse(path, media_type="video/mp4")

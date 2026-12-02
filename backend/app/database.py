@@ -124,6 +124,10 @@ class Clip(Base):
     export_path = Column(String(500), nullable=True)
     # True once the user changed the title or boundaries; re-analysis keeps it
     user_edited = Column(Boolean, nullable=False, default=False, server_default="0")
+    # Caption text the user corrected ([{word,start,end}]); NULL = use transcript
+    caption_words = Column(JSON, nullable=True)
+    # Last caption style options used for this clip
+    caption_settings = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -190,6 +194,8 @@ _ADDED_COLUMNS = {
     },
     "clips": {
         "user_edited": "BOOLEAN NOT NULL DEFAULT 0",
+        "caption_words": "JSON",
+        "caption_settings": "JSON",
     },
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",
