@@ -5,12 +5,14 @@ GET  /api/exports/{clip_id}          latest export of a clip
 GET  /api/exports/{export_id}/status status of one export job
 
 GET  /api/exports/{export_id}/download  the MP4 file
+GET  /api/exports?clip_id=N          every finished export file (all formats)
 
 Exports are frame-accurate renders into ClipPilotData/exports: centre
 crop to 9:16 / 1:1 / 16:9, optional word-timed captions, H.264 + AAC.
 """
 
 import os
+import re
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends
@@ -38,6 +40,38 @@ def export_to_dict(e: Export) -> dict:
         "created_at": e.created_at,
         "completed_at": e.completed_at,
     }
+
+
+_ASPECT_FROM_NAME = re.compile(r"_(9x16|1x1|16x9)\.mp4$", re.IGNORECASE)
+
+
+@router.get("")
+def list_exports(clip_id: Optional[int] = None, db: Session = Depends(get_db)):
+    """Every finished export file, newest first (optionally for one clip).
+
+    Exporting the same clip in the same format again overwrites that file,
+    so only the newest record per file path is returned."""
+    q = db.query(Export).filter(Export.status == "completed")
+    if clip_id is not None:
+        q = q.filter(Export.clip_id == clip_id)
+    seen, result = set(), []
+    for e in q.order_by(Export.id.desc()).all():
+        key = os.path.normcase(e.export_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        m = _ASPECT_FROM_NAME.search(e.export_path)
+        clip = db.get(Clip, e.clip_id)
+        result.append({
+            **export_to_dict(e),
+            "aspect_ratio": m.group(1).replace("x", ":") if m else None,
+            "file_name": os.path.basename(e.export_path),
+            "file_exists": os.path.isfile(e.export_path),
+            "file_size": os.path.getsize(e.export_path) if os.path.isfile(e.export_path) else None,
+            "clip_title": clip.title if clip else None,
+            "project_id": clip.project_id if clip else None,
+        })
+    return result
 
 
 @router.get("/{clip_id}")

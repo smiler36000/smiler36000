@@ -27,6 +27,11 @@ export_options: dict = {}
 logger = logging.getLogger(__name__)
 
 
+class ProcessingError(Exception):
+    """An expected problem with the input (e.g. no audio). Shown to the user;
+    logged as a one-line warning instead of a full error trace."""
+
+
 class _Progress:
     """Throttled progress writer: commits at most every `interval` seconds."""
 
@@ -60,7 +65,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         project = db.get(Project, job.project_id)
         videos = db.query(Video).filter(Video.project_id == job.project_id).order_by(Video.id).all()
         if project is None or not videos:
-            raise RuntimeError("Project or its video no longer exists")
+            raise ProcessingError("Project or its video no longer exists")
 
         job.started_at = utcnow()
         project.status = "transcribing"
@@ -70,13 +75,14 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         settings = load_settings()
         share = 100.0 / len(videos)
         all_clips = []
+        kept_total = 0
         for n, video in enumerate(videos):
             base = n * share
 
             # 1. Probe (also fills in duration if the upload didn't)
             info = probe_video(video.storage_path)
             if not info.get("has_audio"):
-                raise RuntimeError(f"'{video.filename}' has no audio track to transcribe")
+                raise ProcessingError(f"'{video.filename}' has no audio track to transcribe")
             if info.get("duration"):
                 video.duration = info["duration"]
 
@@ -100,18 +106,28 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
 
             # 3. Detect clips
             progress(base + share * 0.9, f"Finding clips ({video.filename})", status="analysing", force=True)
-            found = detect_clips(result["segments"], settings.detection_config())
 
-            # Drop earlier untouched suggestions for this video; keep clips the
-            # user approved/edited or that have exports.
-            stale = (
-                db.query(Clip)
-                .filter(Clip.video_id == video.id, Clip.status.in_(["pending", "rejected"]))
-                .all()
+            # Re-analysis keeps the user's work: only untouched suggestions
+            # (pending, never edited, never exported) are replaced. Approved,
+            # rejected, exported and edited clips stay, and new suggestions
+            # avoid their time ranges (so rejected moments aren't re-suggested).
+            replaceable, kept = [], []
+            for c in db.query(Clip).filter(Clip.video_id == video.id).all():
+                has_export = db.query(Export.id).filter(Export.clip_id == c.id).first() is not None
+                if c.status == "pending" and not c.user_edited and not has_export:
+                    replaceable.append(c)
+                else:
+                    kept.append(c)
+            for c in replaceable:
+                db.delete(c)
+            kept_visible = sum(1 for c in kept if c.status != "rejected")
+            found = detect_clips(
+                result["segments"],
+                settings.detection_config(),
+                exclude=[(c.start_time, c.end_time) for c in kept],
+                limit=max(0, settings.max_clips - kept_visible),
             )
-            for c in stale:
-                if db.query(Export).filter(Export.clip_id == c.id).first() is None:
-                    db.delete(c)
+            kept_total += len(kept)
 
             for c in found:
                 db.add(Clip(
@@ -132,10 +148,13 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         project.status = "ready"
         job.status = "completed"
         job.progress = 100
-        job.message = (
-            f"Found {len(all_clips)} clip(s)" if all_clips
-            else f"No clip of {settings.min_clip_duration}-{settings.max_clip_duration} s of speech was found"
-        )
+        kept_note = f"; kept {kept_total} existing clip(s)" if kept_total else ""
+        if all_clips:
+            job.message = f"Found {len(all_clips)} new clip(s){kept_note}"
+        elif kept_total:
+            job.message = f"No additional clips found{kept_note}"
+        else:
+            job.message = f"No clip of {settings.min_clip_duration}-{settings.max_clip_duration} s of speech was found"
         job.completed_at = utcnow()
         db.commit()
         logger.info(f"Processing job {job_id} completed: {len(all_clips)} clips")
@@ -143,6 +162,10 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
     except TranscriptionCancelled:
         db.rollback()
         _finish_job(db, job_id, "cancelled", "Cancelled by user")
+    except ProcessingError as e:
+        logger.warning(f"Processing job {job_id} stopped: {e}")
+        db.rollback()
+        _finish_job(db, job_id, "failed", str(e))
     except Exception as e:
         logger.exception(f"Processing job {job_id} failed")
         db.rollback()

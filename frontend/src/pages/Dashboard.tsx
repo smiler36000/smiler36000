@@ -13,6 +13,7 @@ import {
   Video,
   ChevronRight,
   Trash2,
+  Link2,
 } from "lucide-react"
 import {
   Button,
@@ -146,6 +147,18 @@ export const Dashboard = () => {
                               <Video className="w-3 h-3" />
                               {formatTime(project.total_duration)}
                             </span>
+                            {project.source && (
+                              <a
+                                href={project.source.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={`Source (reference only): ${project.source.title || project.source.url}`}
+                                className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
+                              >
+                                <Link2 className="w-3 h-3" />
+                                YouTube source
+                              </a>
+                            )}
                           </div>
                           {active && job && (
                             <div className="mt-3">

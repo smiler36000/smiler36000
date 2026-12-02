@@ -54,7 +54,7 @@ export const Button = ({
   }
 
   return (
-    <button className={baseStyles + " " + variantStyles[variant] + " " + sizeStyles[size] + " " + className} {...props}>
+    <button disabled={disabled} className={baseStyles + " " + variantStyles[variant] + " " + sizeStyles[size] + " " + className} {...props}>
       {leftIcon && <span className="flex items-center">{leftIcon}</span>}
       {children}
       {rightIcon && <span className="flex items-center">{rightIcon}</span>}

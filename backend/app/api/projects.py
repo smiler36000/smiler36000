@@ -2,9 +2,14 @@
 
 import logging
 import os
+from typing import Optional
 
 from fastapi import APIRouter, Form, HTTPException, Depends
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
+from app.services.sources.youtube import YouTubeLinkError, fetch_oembed, parse_youtube_url
 
 from app.database import get_db, Project, Video, Clip, Export, Transcript, ProcessingJob
 
@@ -25,6 +30,14 @@ def unique_project_name(db: Session, base: str) -> str:
     return name
 
 
+def apply_source(project: Project, source: dict, title: Optional[str] = None) -> None:
+    """Store a parsed YouTube link on a project (reference only)."""
+    project.source_type = "youtube"
+    project.source_url = source["canonical_url"]
+    project.source_video_id = source["video_id"]
+    project.source_title = (title or "").strip()[:300] or None
+
+
 def project_to_dict(db: Session, p: Project, include_videos: bool = False) -> dict:
     data = {
         "id": p.id,
@@ -36,6 +49,16 @@ def project_to_dict(db: Session, p: Project, include_videos: bool = False) -> di
         "video_count": p.video_count,
         "clip_count": p.clip_count,
         "total_duration": p.total_duration,
+        "source": (
+            {
+                "type": p.source_type,
+                "url": p.source_url,
+                "video_id": p.source_video_id,
+                "title": p.source_title,
+            }
+            if p.source_url
+            else None
+        ),
     }
     latest_job = (
         db.query(ProcessingJob)
@@ -104,6 +127,52 @@ def get_project(project_id: int, db: Session = Depends(get_db)):
     project = db.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
+    return project_to_dict(db, project, include_videos=True)
+
+
+class ProjectUpdate(BaseModel):
+    """Fields that can be changed. `source_url: null` removes the source link."""
+    name: Optional[str] = None
+    source_url: Optional[str] = None
+    source_title: Optional[str] = None
+    lookup_title: bool = True
+
+
+@router.patch("/{project_id}")
+async def update_project(project_id: int, body: ProjectUpdate, db: Session = Depends(get_db)):
+    """Rename a project or add/change/remove its YouTube source link."""
+    project = db.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    fields = body.model_fields_set
+
+    if "name" in fields and body.name is not None:
+        new_name = body.name.strip()[:200]
+        if not new_name:
+            raise HTTPException(status_code=400, detail="Project name can't be empty")
+        clash = db.query(Project.id).filter(Project.name == new_name, Project.id != project_id).first()
+        if clash:
+            raise HTTPException(status_code=409, detail=f"A project named '{new_name}' already exists")
+        project.name = new_name
+
+    if "source_url" in fields:
+        if not body.source_url:
+            project.source_type = project.source_url = project.source_video_id = project.source_title = None
+        else:
+            try:
+                source = parse_youtube_url(body.source_url)
+            except YouTubeLinkError as e:
+                raise HTTPException(status_code=400, detail=str(e))
+            title = body.source_title
+            if not title and body.lookup_title:
+                meta = await run_in_threadpool(fetch_oembed, source["video_id"])
+                title = meta.get("title")
+            apply_source(project, source, title)
+    elif "source_title" in fields and project.source_url:
+        project.source_title = (body.source_title or "").strip()[:300] or None
+
+    db.commit()
+    db.refresh(project)
     return project_to_dict(db, project, include_videos=True)
 
 
