@@ -98,7 +98,9 @@ def _words_in_range(words: Iterable[Dict[str, Any]], start: float, end: float) -
     out = []
     for w in words or []:
         text = (w.get("word") or "").strip()
-        if text and w.get("end", 0) > start and w.get("start", 0) < end:
+        # Same rule as the transcript panel: a word belongs to the clip if its
+        # midpoint is inside (a word cut off by the trim isn't captioned)
+        if text and start <= (w.get("start", 0) + w.get("end", 0)) / 2 <= end:
             out.append({"word": text, "start": max(w["start"], start), "end": min(w["end"], end)})
     return out
 

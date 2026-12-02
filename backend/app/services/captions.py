@@ -50,5 +50,5 @@ def words_in_clip(words: List[Dict[str, Any]], start: float, end: float) -> List
     return [
         {"word": (w.get("word") or "").strip(), "start": round(float(w["start"]), 2), "end": round(float(w["end"]), 2)}
         for w in words or []
-        if (w.get("word") or "").strip() and w.get("end", 0) > start and w.get("start", 0) < end
+        if (w.get("word") or "").strip() and start <= (w.get("start", 0) + w.get("end", 0)) / 2 <= end
     ]
