@@ -230,6 +230,7 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             aspect=opts.get("aspect_ratio") or defaults.aspect_ratio,
             burn_subtitles=opts.get("burn_subtitles", defaults.burn_subtitles),
             quality=opts.get("video_quality") or defaults.video_quality,
+            caption_options=opts.get("captions"),
         )
 
         clip = db.get(Clip, export.clip_id)
@@ -241,6 +242,8 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
         if clip is not None:
             clip.export_path = output
             clip.status = "exported"
+            if opts.get("captions"):
+                clip.caption_settings = {**(clip.caption_settings or {}), **opts["captions"]}
         db.commit()
     except Exception as e:
         logger.exception(f"Export job {export_id} failed")
@@ -287,6 +290,7 @@ def clean_leftover_files() -> list:
         str(TEMP_DIR / "subs_*.ass"),
         str(TEMP_DIR / "render_*"),
         str(TEMP_DIR / "thumb_*.jpg"),
+        str(TEMP_DIR / "previews" / "*"),
         str(UPLOADS_DIR / "*.part.*"),
     ]
     removed = []

@@ -44,7 +44,7 @@ export const Settings = () => {
     setSaving(true)
     setError(null)
     try {
-      const { info: _info, ...changes } = s
+      const { info: _info, caption_styles: _styles, ...changes } = s
       setS(await api.saveSettings(changes))
       setSaved(true)
     } catch (err) {
@@ -139,6 +139,59 @@ export const Settings = () => {
             </div>
             <div className="mt-5">
               <Toggle label="Burn in captions" description="Word-timed captions from the transcript" checked={s.burn_subtitles} onChange={(v) => set("burn_subtitles", v)} />
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Caption Defaults</CardTitle>
+            <CardDescription>Used for new clips; each clip can change them in the Clip Editor</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Style</label>
+                <select
+                  value={s.caption_style}
+                  onChange={(e) => set("caption_style", e.target.value as SettingsT["caption_style"])}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  {Object.entries(s.caption_styles ?? {}).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Position</label>
+                <select
+                  value={s.caption_position}
+                  onChange={(e) => set("caption_position", e.target.value as SettingsT["caption_position"])}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  <option value="bottom">Lower third</option>
+                  <option value="middle">Middle</option>
+                  <option value="top">Top</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-slate-300 mb-1">Size</label>
+                <select
+                  value={s.caption_size}
+                  onChange={(e) => set("caption_size", e.target.value as SettingsT["caption_size"])}
+                  className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 outline-none"
+                >
+                  <option value="small">Small</option>
+                  <option value="medium">Medium</option>
+                  <option value="large">Large</option>
+                </select>
+              </div>
+            </div>
+            <div className="mt-5">
+              <Toggle label="Colour key words" description="Numbers and emphasis words get the accent colour" checked={s.caption_keywords} onChange={(v) => set("caption_keywords", v)} />
+              <Toggle label="UPPER CASE captions" checked={s.caption_uppercase} onChange={(v) => set("caption_uppercase", v)} />
             </div>
           </CardContent>
         </Card>

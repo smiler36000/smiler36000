@@ -8,14 +8,14 @@ import {
   CardTitle,
   CardDescription,
   CardContent,
-  Toggle,
   VideoPlayer,
   ProgressBar,
   Badge,
   StatusBadge,
   SkeletonText,
 } from "../components/ui"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type Clip, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
+import { CaptionsPanel } from "../components/CaptionsPanel"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -36,6 +36,7 @@ export const ClipEditor = () => {
   const [now, setNow] = useState(0)
   const [aspect, setAspect] = useState<AspectRatio>("9:16")
   const [subtitles, setSubtitles] = useState(true)
+  const [captionOptions, setCaptionOptions] = useState<CaptionOptions | null>(null)
   const [quality, setQuality] = useState<Quality>("medium")
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -106,7 +107,14 @@ export const ClipEditor = () => {
     if (dirty && !(await save())) return
     setError(null)
     try {
-      setExp(await api.startExport(clip.id, { aspect_ratio: aspect, burn_subtitles: subtitles, video_quality: quality }))
+      setExp(
+        await api.startExport(clip.id, {
+          aspect_ratio: aspect,
+          burn_subtitles: subtitles,
+          video_quality: quality,
+          captions: captionOptions ?? undefined,
+        }),
+      )
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -307,10 +315,7 @@ export const ClipEditor = () => {
                   </button>
                 ))}
               </div>
-              <div className="mt-5">
-                <Toggle label="Burn in captions" description="Word-timed captions from the transcript" checked={subtitles} onChange={setSubtitles} />
-              </div>
-              <label className="block text-sm font-medium text-slate-300 mt-3 mb-1">Quality</label>
+              <label className="block text-sm font-medium text-slate-300 mt-5 mb-1">Quality</label>
               <select
                 value={quality}
                 onChange={(e) => setQuality(e.target.value as Quality)}
@@ -322,6 +327,15 @@ export const ClipEditor = () => {
               </select>
             </CardContent>
           </Card>
+
+          <CaptionsPanel
+            clipId={clip.id}
+            aspect={aspect}
+            enabled={subtitles}
+            onEnabledChange={setSubtitles}
+            options={captionOptions}
+            onOptionsChange={setCaptionOptions}
+          />
 
           {(exp || files.length > 0) && (
             <Card>

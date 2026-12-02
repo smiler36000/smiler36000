@@ -99,6 +99,9 @@ class ExportRequest(BaseModel):
     aspect_ratio: Optional[AspectRatio] = None
     burn_subtitles: Optional[bool] = None
     video_quality: Optional[Quality] = None
+    # Caption style options (style, position, size, uppercase,
+    # highlight_keywords, words_per_line, text_color, accent_color)
+    captions: Optional[dict] = None
 
 
 @router.get("/{export_id}/download")
