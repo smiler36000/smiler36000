@@ -274,6 +274,34 @@ def recover_interrupted_jobs() -> None:
         db.close()
 
 
+def clean_leftover_files() -> list:
+    """Remove files left by jobs that were interrupted (crash, restart or a
+    disconnected drive). Only ClipPilot's own temp patterns are touched, and
+    this runs at startup before any job can start."""
+    import glob
+    import os
+    from app.config import TEMP_DIR, UPLOADS_DIR
+
+    patterns = [
+        str(TEMP_DIR / "audio_*.wav"),
+        str(TEMP_DIR / "subs_*.ass"),
+        str(TEMP_DIR / "render_*"),
+        str(TEMP_DIR / "thumb_*.jpg"),
+        str(UPLOADS_DIR / "*.part.*"),
+    ]
+    removed = []
+    for pattern in patterns:
+        for path in glob.glob(pattern):
+            try:
+                os.remove(path)
+                removed.append(path)
+            except OSError as e:
+                logger.warning(f"Could not remove leftover {path}: {e}")
+    if removed:
+        logger.info(f"Removed {len(removed)} leftover temp file(s)")
+    return removed
+
+
 def register_jobs() -> None:
     job_manager.register("process", run_processing_job)
     job_manager.register("export", run_export_job)

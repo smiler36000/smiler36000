@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.database import init_db
 from app.api import projects, upload, process, clips, exports, health, media, settings, sources
-from app.services.pipeline import register_jobs, recover_interrupted_jobs
+from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
 from app.utils.job_manager import job_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,6 +24,7 @@ init_db()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     recover_interrupted_jobs()
+    clean_leftover_files()
     register_jobs()
     job_manager.start()
     yield
