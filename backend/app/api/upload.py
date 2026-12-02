@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.config import UPLOADS_DIR, MAX_VIDEO_SIZE, SUPPORTED_VIDEO_EXTENSIONS
 from app.database import get_db, Project, Video
-from app.api.projects import unique_project_name
+from app.api.projects import unique_project_name, apply_source
+from app.services.sources.youtube import YouTubeLinkError, parse_youtube_url
 from app.services.video.service import probe_video, FFmpegError
 
 logger = logging.getLogger(__name__)
@@ -30,9 +31,21 @@ CHUNK_SIZE = 1024 * 1024  # 1 MB
 async def upload_video(
     file: UploadFile = File(...),
     project_id: int = Form(None),
+    source_url: str = Form(None),
+    source_title: str = Form(None),
     db: Session = Depends(get_db),
 ):
-    """Upload a video file (MP4, MOV, MKV, WebM; up to 2 GB)."""
+    """Upload a video file (MP4, MOV, MKV, WebM; up to 2 GB).
+
+    Optional `source_url` (a YouTube video link) and `source_title` are saved
+    on the project as reference information only. Nothing is downloaded.
+    """
+    source = None
+    if source_url:
+        try:  # validate before receiving the (possibly large) file
+            source = parse_youtube_url(source_url)
+        except YouTubeLinkError as e:
+            raise HTTPException(status_code=400, detail=f"Source link: {e}")
     original_name = os.path.basename(file.filename or "video")
     file_ext = os.path.splitext(original_name)[1].lower()
     if file_ext not in SUPPORTED_VIDEO_EXTENSIONS:
@@ -78,9 +91,13 @@ async def upload_video(
 
     if project is None:
         stem = os.path.splitext(original_name)[0]
-        project = Project(name=unique_project_name(db, stem), status="pending", storage_path="")
+        base_name = (source_title or "").strip() or stem
+        project = Project(name=unique_project_name(db, base_name), status="pending", storage_path="")
         db.add(project)
         db.flush()
+
+    if source is not None:
+        apply_source(project, source, source_title)
 
     video = Video(
         project_id=project.id,
@@ -109,4 +126,5 @@ async def upload_video(
         "has_audio": info.get("has_audio"),
         "project_id": project.id,
         "project_name": project.name,
+        "source_url": project.source_url,
     }
