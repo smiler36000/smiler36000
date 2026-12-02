@@ -28,6 +28,7 @@ SENTENCE_END = (".", "?", "!")
 PAUSE_SPLIT_SECONDS = 1.2     # a pause this long also ends a sentence
 MAX_SENTENCE_WORDS = 45       # very long run-ons are split here
 DEAD_AIR_GAP = 0.7            # silences longer than this count as dead air
+MIN_RELATIVE_SCORE = 0.4      # don't suggest clips scoring under 40% of the best one
 
 HOOK_PHRASES = [
     "here's the thing", "here's why", "the secret", "the truth is", "nobody tells you", "you need to",
@@ -204,6 +205,10 @@ def detect_v2(
             score = round(max(0.0, min(100.0, sum(b.values()))), 1)
             if b["content"] >= 15:
                 reasons.insert(0, "Rich in engaging language")
+            if b["duration"] == 15.0:
+                reasons.append("Ideal length")
+            # Always true in v2: say so when nothing else stands out
+            reasons.append("Complete sentences from start to end")
             candidates.append({
                 "start_time": round(start, 2),
                 "end_time": round(end, 2),
@@ -219,9 +224,13 @@ def detect_v2(
     blocked = [{"start_time": s, "end_time": e, "duration": e - s} for s, e in (exclude or []) if e > s]
     # Clips that start mid-thought ("And...", "So...") are only used when
     # nothing else fits: better fewer, self-contained clips than filler.
+    # Also skip weak filler: a clip scoring under MIN_RELATIVE_SCORE of the best
+    # suggestion is left out (fewer, stronger clips).
     def pick(pool):
         for cand in pool:
             if len(selected) >= limit:
+                return
+            if selected and cand["score"] < MIN_RELATIVE_SCORE * selected[0]["score"]:
                 return
             if all(v1._overlap_fraction(cand, s) <= cfg["max_overlap"] for s in selected + blocked):
                 selected.append(cand)

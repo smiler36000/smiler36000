@@ -20,7 +20,7 @@ from app.config import MODELS_DIR
 logger = logging.getLogger(__name__)
 
 MINILM_DIR = MODELS_DIR / "minilm"
-MODEL_FILE = MINILM_DIR / "model_qint8_avx512_vnni.onnx"
+MODEL_FILE = MINILM_DIR / "model_quint8_avx2.onnx"   # AVX2 build: suits the i5-6300U (no AVX-512)
 TOKENIZER_FILE = MINILM_DIR / "tokenizer.json"
 MAX_TOKENS = 128
 
