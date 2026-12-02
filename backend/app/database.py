@@ -84,6 +84,9 @@ class ProcessingJob(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+    # Recorded so processing-time estimates can learn from real runs
+    whisper_model = Column(String(20), nullable=True)
+    transcript_reused = Column(Boolean, nullable=False, default=False, server_default="0")
 
 
 class Transcript(Base):
@@ -98,6 +101,8 @@ class Transcript(Base):
     duration = Column(Float, nullable=False)
     segments = Column(JSON, nullable=True)
     word_timestamps = Column(JSON, nullable=True)
+    # Model that produced this transcript (NULL = made before this was recorded; all were "tiny")
+    whisper_model = Column(String(20), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -185,6 +190,13 @@ _ADDED_COLUMNS = {
     },
     "clips": {
         "user_edited": "BOOLEAN NOT NULL DEFAULT 0",
+    },
+    "processing_jobs": {
+        "whisper_model": "VARCHAR(20)",
+        "transcript_reused": "BOOLEAN NOT NULL DEFAULT 0",
+    },
+    "transcripts": {
+        "whisper_model": "VARCHAR(20)",
     },
 }
 

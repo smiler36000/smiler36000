@@ -20,9 +20,21 @@ from app.services.video.service import probe_video, export_clip
 from app.settings_store import load_settings
 from app.utils.job_manager import job_manager, utcnow
 
-# Export options chosen in the request, keyed by export id (jobs don't
+# Options chosen in the request, keyed by export / job id (jobs don't
 # survive a restart anyway, see recover_interrupted_jobs).
 export_options: dict = {}
+process_options: dict = {}
+
+# Transcripts made before the model was recorded were all made with "tiny"
+LEGACY_TRANSCRIPT_MODEL = "tiny"
+
+
+def reusable_transcript(db, video_id: int, model: str):
+    """The saved transcript for a video if it was made with `model`, else None."""
+    t = db.query(Transcript).filter(Transcript.video_id == video_id).first()
+    if t is None or not t.segments:
+        return None
+    return t if (t.whisper_model or LEGACY_TRANSCRIPT_MODEL) == model else None
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +85,9 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         progress(0, "Starting", status="transcribing", force=True)
 
         settings = load_settings()
+        opts = process_options.pop(job_id, None) or {}
+        job.whisper_model = settings.whisper_model
+        reused_all = True
         share = 100.0 / len(videos)
         all_clips = []
         kept_total = 0
@@ -90,19 +105,26 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             def on_transcribe(frac: float, msg: str, _b=base):
                 progress(_b + share * (0.02 + 0.83 * frac), f"{msg} ({video.filename})")
 
-            result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model)
-
-            # Replace any previous transcript for this video
-            db.query(Transcript).filter(Transcript.video_id == video.id).delete()
-            db.add(Transcript(
-                project_id=project.id,
-                video_id=video.id,
-                text=result["text"],
-                language=result["language"],
-                duration=result["duration"],
-                segments=result["segments"],
-                word_timestamps=result["word_timestamps"],
-            ))
+            saved = None if opts.get("retranscribe") else reusable_transcript(db, video.id, settings.whisper_model)
+            if saved is not None:
+                # Same video, same model: Whisper would produce the same result
+                progress(base + share * 0.85, f"Reusing saved transcript ({video.filename})", force=True)
+                result = {"segments": saved.segments, "word_timestamps": saved.word_timestamps or []}
+            else:
+                reused_all = False
+                result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model)
+                # Replace any previous transcript for this video
+                db.query(Transcript).filter(Transcript.video_id == video.id).delete()
+                db.add(Transcript(
+                    project_id=project.id,
+                    video_id=video.id,
+                    text=result["text"],
+                    language=result["language"],
+                    duration=result["duration"],
+                    segments=result["segments"],
+                    word_timestamps=result["word_timestamps"],
+                    whisper_model=settings.whisper_model,
+                ))
 
             # 3. Detect clips
             progress(base + share * 0.9, f"Finding clips ({video.filename})", status="analysing", force=True)
@@ -146,6 +168,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         project.clip_count = db.query(Clip).filter(Clip.project_id == project.id).count()
         project.total_duration = sum(v.duration or 0 for v in videos)
         project.status = "ready"
+        job.transcript_reused = reused_all
         job.status = "completed"
         job.progress = 100
         kept_note = f"; kept {kept_total} existing clip(s)" if kept_total else ""
