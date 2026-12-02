@@ -58,6 +58,8 @@ export interface Clip {
   created_at: string
   text: string
   breakdown?: Record<string, number> | null
+  /** Plain-language reasons the clip was suggested (detection v2) */
+  reasons?: string[]
   warning?: string
 }
 
@@ -128,6 +130,8 @@ export interface AnalysisEstimate {
   model_download_mb: number | null
 }
 
+export type LengthPreset = "short" | "medium" | "long"
+
 export interface AnalysisPreview {
   project_id: number
   title: string
@@ -140,6 +144,7 @@ export interface AnalysisPreview {
   estimate: AnalysisEstimate
   queue_ahead: { analyses: number; exports: number }
   existing_clips: { total: number; replaceable: number; kept: number }
+  length_presets: Record<LengthPreset, string>
   settings: { min_clip_duration: number; max_clip_duration: number; max_clips: number }
 }
 
@@ -322,8 +327,11 @@ export const api = {
   analysisPreview: (projectId: number, retranscribe = false) =>
     request<AnalysisPreview>(`/api/process/preview/${projectId}${retranscribe ? "?retranscribe=true" : ""}`),
   /** Only called when the user presses "Start AI Analysis". */
-  startProcessing: (projectId: number, opts: { retranscribe?: boolean } = {}) =>
-    request<JobStatus>(`/api/process/${projectId}`, json("POST", { retranscribe: !!opts.retranscribe })),
+  startProcessing: (projectId: number, opts: { retranscribe?: boolean; length_preset?: LengthPreset | null } = {}) =>
+    request<JobStatus>(
+      `/api/process/${projectId}`,
+      json("POST", { retranscribe: !!opts.retranscribe, length_preset: opts.length_preset ?? null }),
+    ),
   jobStatus: (jobId: number) => request<JobStatus>(`/api/process/${jobId}/status`),
   cancelJob: (jobId: number) => request<{ message: string }>(`/api/process/${jobId}/cancel`, { method: "POST" }),
 
