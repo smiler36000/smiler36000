@@ -2,16 +2,24 @@
 
 Run from the `backend` folder:
     .\\venv\\Scripts\\python.exe -m uvicorn app.main:app --port 8000
+
+If the frontend has been built (frontend/dist), the same process also serves
+the app at http://127.0.0.1:8000, so no separate Node/Vite process is needed
+(less RAM on an 8 GB laptop). During development, `npm run dev` on port 5173
+still works and proxies /api here.
 """
 
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
+from app.config import PROJECT_ROOT
 from app.database import init_db
-from app.api import projects, upload, process, clips, exports, health, media, settings, sources
+from app.api import projects, upload, process, clips, exports, health, media, settings, sources, history
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
 from app.utils.job_manager import job_manager
 
@@ -34,11 +42,11 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="ClipPilot AI",
     description="A local AI-powered video clipping platform",
-    version="0.2.0",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
-# CORS - restrict to local frontend origin
+# CORS - only needed for the Vite dev server (the built app is same-origin)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -56,16 +64,38 @@ app.include_router(exports.router, prefix="/api/exports", tags=["exports"])
 app.include_router(media.router, prefix="/api/media", tags=["media"])
 app.include_router(settings.router, prefix="/api/settings", tags=["settings"])
 app.include_router(sources.router, prefix="/api/sources", tags=["sources"])
+app.include_router(history.router, prefix="/api", tags=["history"])
 app.include_router(health.router, prefix="/api", tags=["health"])
-
-
-@app.get("/", tags=["root"])
-async def root():
-    """Root endpoint."""
-    return {"message": "ClipPilot AI API", "version": "0.2.0", "docs": "/docs"}
 
 
 @app.get("/health", include_in_schema=False)
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy"}
+
+
+FRONTEND_DIST = (PROJECT_ROOT / "frontend" / "dist").resolve()
+_INDEX = FRONTEND_DIST / "index.html"
+
+if _INDEX.is_file():
+    if (FRONTEND_DIST / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def frontend(full_path: str):
+        """Serve the built React app; unknown paths get index.html so
+        client-side routes (/upload, /clip-finder, ...) work on reload."""
+        if full_path.startswith("api/") or full_path in ("docs", "redoc", "openapi.json"):
+            raise HTTPException(status_code=404, detail="Not Found")
+        if full_path:
+            candidate = (FRONTEND_DIST / full_path).resolve()
+            # Never serve anything outside the dist folder
+            if candidate.is_file() and FRONTEND_DIST in candidate.parents:
+                return FileResponse(candidate)
+        return FileResponse(_INDEX)
+else:
+
+    @app.get("/", tags=["root"])
+    async def root():
+        """Frontend not built: API only (run `npm run build` in frontend/)."""
+        return {"message": "ClipPilot AI API", "version": "0.3.0", "docs": "/docs", "frontend": "not built"}
