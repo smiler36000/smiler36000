@@ -41,3 +41,93 @@ async def validate_youtube(body: ValidateRequest):
         "links": official_download_links(info["video_id"]),
         "downloads_video": False,  # explicit: ClipPilot never downloads from YouTube
     }
+
+
+# ------------------------------------------------------------------ direct URL import (Phase 8)
+# POST /api/sources/url/check              {"url"}  -> is the link allowed? (no download)
+# POST /api/sources/url/import             {"url", "permission_confirmed"}  -> queue a download
+# GET  /api/sources/url/imports            recent imports
+# GET  /api/sources/url/imports/{id}       status
+# POST /api/sources/url/imports/{id}/cancel
+
+from fastapi import Depends, HTTPException  # noqa: E402
+from sqlalchemy.orm import Session  # noqa: E402
+
+from app.database import UrlImport, get_db  # noqa: E402
+from app.services.sources import url_import as ui  # noqa: E402
+from app.utils.job_manager import import_manager  # noqa: E402
+
+
+class UrlRequest(BaseModel):
+    url: str
+    permission_confirmed: bool = False
+
+
+def import_to_dict(i: UrlImport) -> dict:
+    return {
+        "import_id": i.id, "url": i.url, "host": i.host, "kind": i.kind, "site": i.site,
+        "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
+        "file_name": i.file_name, "message": i.message, "project_id": i.project_id,
+        "created_at": i.created_at, "completed_at": i.completed_at,
+    }
+
+
+@router.post("/url/check")
+def check_url(body: UrlRequest):
+    """Checks the link only (format, https, platform rules). Nothing is downloaded."""
+    try:
+        info = ui.classify(body.url)
+    except ui.UrlImportError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "url": info["url"], "host": info["host"], "kind": info["kind"], "site": info["site"],
+            "needs_permission": info["kind"] == "own",
+            "licensed_sites": sorted(set(ui.LICENSED_SITES.values()))}
+
+
+@router.post("/url/import")
+def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
+    try:
+        info = ui.classify(body.url)
+    except ui.UrlImportError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if info["kind"] == "own" and not body.permission_confirmed:
+        raise HTTPException(status_code=400, detail="Confirm that you own this video or have permission to download it")
+    active = db.query(UrlImport).filter(UrlImport.url == info["url"],
+                                        UrlImport.status.in_(["pending", "downloading", "checking"])).first()
+    if active:
+        raise HTTPException(status_code=409, detail="This link is already being imported")
+    imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
+                    permission_confirmed=bool(body.permission_confirmed), status="pending",
+                    message="Waiting in the import queue")
+    db.add(imp)
+    db.commit()
+    db.refresh(imp)
+    import_manager.submit("url_import", imp.id)
+    return import_to_dict(imp)
+
+
+@router.get("/url/imports")
+def list_url_imports(db: Session = Depends(get_db)):
+    return [import_to_dict(i) for i in db.query(UrlImport).order_by(UrlImport.id.desc()).limit(20)]
+
+
+@router.get("/url/imports/{import_id}")
+def get_url_import(import_id: int, db: Session = Depends(get_db)):
+    imp = db.get(UrlImport, import_id)
+    if imp is None:
+        raise HTTPException(status_code=404, detail="Import not found")
+    return import_to_dict(imp)
+
+
+@router.post("/url/imports/{import_id}/cancel")
+def cancel_url_import(import_id: int, db: Session = Depends(get_db)):
+    imp = db.get(UrlImport, import_id)
+    if imp is None:
+        raise HTTPException(status_code=404, detail="Import not found")
+    if imp.status not in ("pending", "downloading", "checking"):
+        return import_to_dict(imp)
+    import_manager.cancel("url_import", imp.id)
+    if imp.status == "pending":
+        imp.status, imp.message = "cancelled", "Cancelled by user"
+        db.commit()
+    return import_to_dict(imp)

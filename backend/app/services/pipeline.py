@@ -341,6 +341,9 @@ def recover_interrupted_jobs() -> None:
                 project.status = "failed"
         for export in db.query(Export).filter(Export.status.in_(["pending", "processing"])):
             export.status, export.message, export.completed_at = "failed", msg, utcnow()
+        from app.database import UrlImport
+        for imp in db.query(UrlImport).filter(UrlImport.status.in_(["pending", "downloading", "checking"])):
+            imp.status, imp.message, imp.completed_at = "failed", msg, utcnow()
         db.commit()
     finally:
         db.close()
@@ -382,3 +385,7 @@ def register_jobs() -> None:
     job_manager.register("process", run_processing_job)
     job_manager.register("export", run_export_job)
     job_manager.register("metadata_ai", run_metadata_job)   # optional local AI; same single worker
+
+    from app.services.sources.url_jobs import run_url_import
+    from app.utils.job_manager import import_manager
+    import_manager.register("url_import", run_url_import)
