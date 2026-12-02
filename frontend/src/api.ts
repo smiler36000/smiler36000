@@ -201,6 +201,9 @@ export interface ClipMetadata {
   method: "offline" | "ai"
   generated_at?: string
   edited?: boolean
+  ai_status?: "queued" | "running" | "done" | "failed"
+  ai_error?: string
+  ai_timing?: { load_seconds: number; total_seconds: number }
 }
 
 export interface ClipMetadataResponse {

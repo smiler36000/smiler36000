@@ -332,5 +332,8 @@ def clean_leftover_files() -> list:
 
 
 def register_jobs() -> None:
+    from app.services.ai.llm import run_metadata_job
+
     job_manager.register("process", run_processing_job)
     job_manager.register("export", run_export_job)
+    job_manager.register("metadata_ai", run_metadata_job)   # optional local AI; same single worker

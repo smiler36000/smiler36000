@@ -38,7 +38,22 @@ export const MetadataPanel = ({ clipId, onUseTitle }: { clipId: number; onUseTit
     setError(null)
     try {
       const r = await api.generateClipMetadata(clipId, method)
-      if ("metadata" in r) apply(r.metadata)
+      if ("metadata" in r) {
+        apply(r.metadata)
+        setBusy("")
+        return
+      }
+      // AI runs as a background job on the worker: poll until it finishes
+      for (let i = 0; i < 300; i++) {
+        await new Promise((res) => setTimeout(res, 2000))
+        const m = await api.getClipMetadata(clipId)
+        const st = m.metadata?.ai_status
+        if (st === "done" || st === "failed") {
+          apply(m.metadata)
+          if (st === "failed") setError(m.metadata?.ai_error || "The local AI couldn't write suggestions")
+          break
+        }
+      }
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -134,6 +149,15 @@ export const MetadataPanel = ({ clipId, onUseTitle }: { clipId: number; onUseTit
           </Button>
         </div>
         {!aiAvailable && <p className="text-[11px] text-slate-500 mt-2">"Write with local AI" needs the optional on-device model (not installed).</p>}
+        {busy === "ai" && (
+          <p className="text-[11px] text-blue-300 mt-2">
+            The local AI is writing (it loads the model, writes, then frees the memory; usually under a minute). It waits for any
+            transcription or export already running.
+          </p>
+        )}
+        {meta?.method === "ai" && meta.ai_timing && busy !== "ai" && (
+          <p className="text-[11px] text-slate-500 mt-2">Written on this PC in {meta.ai_timing.total_seconds}s. Check facts before posting.</p>
+        )}
         {error && <p className="text-xs text-red-400 mt-2">{error}</p>}
         <p className="text-[11px] text-slate-500 mt-2">Saved with each export as a .txt file next to the MP4.</p>
       </CardContent>
