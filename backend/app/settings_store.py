@@ -54,6 +54,11 @@ class Settings(BaseModel):
     caption_keywords: bool = True
     # Smart reframing default: auto = follow faces when found, else centre
     reframe_mode: Literal["auto", "center", "follow", "split"] = "auto"
+    # Tightening and audio
+    remove_pauses: bool = False
+    max_pause: float = Field(0.6, ge=0.3, le=3.0)
+    remove_fillers: bool = False
+    normalize_audio: bool = True
 
     @model_validator(mode="after")
     def _check_durations(self):

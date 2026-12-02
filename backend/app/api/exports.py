@@ -104,6 +104,9 @@ class ExportRequest(BaseModel):
     captions: Optional[dict] = None
     # Framing: auto (follow faces if found), center, follow, split (two people, 9:16)
     reframe: Optional[Literal["auto", "center", "follow", "split"]] = None
+    # Pause/filler removal: {"remove_pauses": bool, "max_pause": s, "remove_fillers": bool}
+    tighten: Optional[dict] = None
+    normalize_audio: Optional[bool] = None
 
 
 @router.get("/{export_id}/download")

@@ -245,6 +245,10 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             quality=opts.get("video_quality") or defaults.video_quality,
             caption_options=opts.get("captions"),
             reframe_mode=opts.get("reframe") or defaults.reframe_mode,
+            tighten=opts.get("tighten") if opts.get("tighten") is not None else {
+                "remove_pauses": defaults.remove_pauses, "max_pause": defaults.max_pause,
+                "remove_fillers": defaults.remove_fillers},
+            normalize_audio=opts.get("normalize_audio", defaults.normalize_audio),
         )
 
         clip = db.get(Clip, export.clip_id)

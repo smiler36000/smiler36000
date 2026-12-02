@@ -408,3 +408,23 @@ async def reframe_sheet(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "
     sheet = np.vstack([row1, row2]) if row2 is not None and row2.shape[1] == row1.shape[1] else row1
     ok, jpg = cv2.imencode(".jpg", sheet, [cv2.IMWRITE_JPEG_QUALITY, 82])
     return Response(jpg.tobytes(), media_type="image/jpeg")
+
+
+# ---------------------------------------------------------------- tightening
+
+@router.get("/{clip_id}/tighten-preview")
+def tighten_preview(clip_id: int, max_pause: float = 0.6, remove_pauses: bool = True,
+                    remove_fillers: bool = False, db: Session = Depends(get_db)):
+    """How much pause/filler removal would shorten the clip (nothing is rendered)."""
+    from app.services.captions import transcript_for
+    from app.services.video.tighten import TightenOptions, plan_cuts
+
+    clip = _get_clip(db, clip_id)
+    words, _segments, _edited = caption_words_for(db, clip)
+    t = transcript_for(db, clip)
+    opts = TightenOptions.from_dict({"remove_pauses": remove_pauses, "max_pause": max_pause,
+                                     "remove_fillers": remove_fillers})
+    _keep, stats = plan_cuts(words, clip.start_time, clip.end_time, opts,
+                             envelope=(t.audio_features if t else None))
+    stats["audio_checked"] = bool(t and t.audio_features)
+    return stats
