@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from fastapi.concurrency import run_in_threadpool
 
 from app.config import THUMBNAILS_DIR, TEMP_DIR
-from app.database import get_db, Video
+from app.database import get_db, Clip, Video
 from app.services.video.service import FFmpegError, run_ffmpeg
 
 router = APIRouter(tags=["media"])
@@ -62,3 +62,34 @@ async def video_thumbnail(video_id: int, db: Session = Depends(get_db)):
         except FFmpegError as e:
             raise HTTPException(status_code=422, detail=f"Couldn't read a frame from this video: {e}")
     return FileResponse(dst, media_type="image/jpeg")
+
+
+@router.get("/clips/{clip_id}/thumbnail.jpg")
+async def clip_thumbnail(clip_id: int, db: Session = Depends(get_db)):
+    """A frame from about 1 s into the clip (480 px wide). Cached per clip
+    start time in ClipPilotData/thumbnails, so trimming makes a new one."""
+    import uuid
+    clip = db.get(Clip, clip_id)
+    video = db.get(Video, clip.video_id) if clip else None
+    if not clip or not video or not os.path.isfile(video.storage_path):
+        raise HTTPException(status_code=404, detail="Clip not found")
+    t = clip.start_time + min(1.0, max(0.0, (clip.end_time - clip.start_time) / 3))
+    dst = THUMBNAILS_DIR / f"clip_{clip_id}_{int(t * 100)}.jpg"
+    if not dst.is_file():
+        THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
+        for old in THUMBNAILS_DIR.glob(f"clip_{clip_id}_*.jpg"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        tmp = TEMP_DIR / f"thumb_{uuid.uuid4().hex}.jpg"
+        try:
+            await run_in_threadpool(run_ffmpeg, ["-ss", f"{t:.2f}", "-i", video.storage_path, "-frames:v", "1",
+                                                 "-vf", "scale=480:-2", "-q:v", "5", str(tmp)], 60)
+            os.replace(tmp, dst)
+        except FFmpegError as e:
+            raise HTTPException(status_code=422, detail=f"Couldn't read a frame: {e}")
+        finally:
+            if tmp.exists():
+                tmp.unlink()
+    return FileResponse(dst, media_type="image/jpeg", headers={"Cache-Control": "max-age=3600"})

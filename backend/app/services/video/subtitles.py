@@ -33,6 +33,9 @@ CAPTION_STYLES = {
     "minimal": {"label": "Minimal", "words": 6},
 }
 POSITIONS = {"bottom": 2, "middle": 5, "top": 8}
+# Fonts that ship with Windows 10/11 (libass finds them in the system font folder)
+FONTS = ["Arial", "Arial Black", "Segoe UI", "Segoe UI Black", "Impact", "Bahnschrift", "Verdana",
+         "Trebuchet MS", "Georgia", "Comic Sans MS", "Consolas"]
 SIZES = {"small": 0.8, "medium": 1.0, "large": 1.25}
 
 # Words that get the accent colour when keyword colouring is on
@@ -56,6 +59,8 @@ class CaptionOptions:
     # Colour each speaker's words differently (needs speaker detection);
     # speaker 1 keeps text_color, others use SPEAKER_COLORS
     speaker_colors: bool = False
+    # Font family; None = the style's own font (Arial / Arial Black)
+    font: Optional[str] = None
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "CaptionOptions":
@@ -69,6 +74,8 @@ class CaptionOptions:
             o.size = "medium"
         if o.words_per_line is not None:
             o.words_per_line = max(1, min(int(o.words_per_line), 8))
+        if o.font not in FONTS:
+            o.font = None
         for attr in ("text_color", "accent_color"):
             if not re.fullmatch(r"#[0-9A-Fa-f]{6}", getattr(o, attr) or ""):
                 setattr(o, attr, cls.__dataclass_fields__[attr].default)
@@ -180,6 +187,8 @@ def _header(o: CaptionOptions, width: int, height: int) -> str:
         primary = accent
     elif o.style == "minimal":
         bold, outline, shadow = 0, max(1, font_size // 28), 1
+    if o.font:
+        font = o.font
     return f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}
