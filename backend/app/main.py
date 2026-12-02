@@ -25,6 +25,19 @@ from app.utils.job_manager import job_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
+
+class _IgnoreWindowsConnectionReset(logging.Filter):
+    """On Windows, asyncio logs a full error trace whenever the browser drops a
+    connection (e.g. leaving a page while a video is streaming). Nothing fails;
+    hide only that exact message so real errors stay visible."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        exc = record.exc_info[1] if record.exc_info else None
+        return not (isinstance(exc, ConnectionResetError) and "_call_connection_lost" in record.getMessage())
+
+
+logging.getLogger("asyncio").addFilter(_IgnoreWindowsConnectionReset())
+
 # Create database tables and add any columns introduced since the DB was made
 init_db()
 
