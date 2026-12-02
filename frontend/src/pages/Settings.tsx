@@ -158,6 +158,32 @@ export const Settings = () => {
 
         <Card>
           <CardHeader>
+            <CardTitle>Pauses &amp; Audio</CardTitle>
+            <CardDescription>Defaults for exports; each export can change them in the Clip Editor</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Toggle label="Remove pauses" description="Cut silent gaps between words" checked={s.remove_pauses} onChange={(v) => set("remove_pauses", v)} />
+            <div className="flex items-center gap-2 mb-3 ml-1">
+              <span className="text-xs text-slate-400">Pauses longer than</span>
+              <select
+                value={s.max_pause}
+                onChange={(e) => set("max_pause", parseFloat(e.target.value))}
+                className="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-slate-100 text-xs outline-none"
+              >
+                {[0.4, 0.6, 0.8, 1.0, 1.5].map((v) => (
+                  <option key={v} value={v}>
+                    {v} s
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Toggle label="Remove filler words" description='"um", "uh"… where Whisper transcribed them' checked={s.remove_fillers} onChange={(v) => set("remove_fillers", v)} />
+            <Toggle label="Normalise loudness" description="About −14 LUFS" checked={s.normalize_audio} onChange={(v) => set("normalize_audio", v)} />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
             <CardTitle>Caption Defaults</CardTitle>
             <CardDescription>Used for new clips; each clip can change them in the Clip Editor</CardDescription>
           </CardHeader>

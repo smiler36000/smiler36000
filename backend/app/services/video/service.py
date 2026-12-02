@@ -14,7 +14,7 @@ import logging
 import os
 import subprocess
 import uuid
-from typing import Optional, Tuple, Dict, Any
+from typing import Optional, Tuple, Dict, Any, List
 
 from app.database import SessionLocal, Clip, Video
 from app.config import FFMPEG_EXE, FFPROBE_EXE, EXPORTS_DIR, TEMP_DIR
@@ -133,6 +133,7 @@ def probe_video(video_path: str, timeout: int = 60) -> Dict[str, Any]:
         "height": None,
         "format": fmt.get("format_name"),
         "has_audio": False,
+        "fps": None,
         "streams": [],
     }
     for stream in info.get("streams", []):
@@ -142,6 +143,11 @@ def probe_video(video_path: str, timeout: int = 60) -> Dict[str, Any]:
             result["width"] = int(stream["width"])
             result["height"] = int(stream["height"])
             entry.update(width=result["width"], height=result["height"])
+            try:
+                num, den = (stream.get("avg_frame_rate") or stream.get("r_frame_rate") or "0/1").split("/")
+                result["fps"] = float(num) / float(den) if float(den) else None
+            except (ValueError, ZeroDivisionError):
+                result["fps"] = None
             if result["duration"] is None and stream.get("duration"):
                 result["duration"] = float(stream["duration"])
         elif kind == "audio":
@@ -316,7 +322,8 @@ def _crop_box(src_w: int, src_h: int, num: int, den: int, zoom: float = 1.0) -> 
     return int(cw) // 2 * 2, int(ch) // 2 * 2
 
 
-def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict], work_dir: Optional[str]):
+def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict], work_dir: Optional[str],
+                   src_label: str = "[0:v]"):
     """Filter graph from [0:v] to [base] for the chosen reframing.
 
     reframe = None / {"mode": "center"}           centre crop (original behaviour)
@@ -325,7 +332,7 @@ def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict],
     Returns (graph, files_to_delete)."""
     mode = (reframe or {}).get("mode", "center")
     if mode == "center" or not reframe.get("src"):
-        return f"[0:v]{_crop_scale_filter(aspect, out_w, out_h)}[base]", []
+        return f"{src_label}{_crop_scale_filter(aspect, out_w, out_h)}[base]", []
     src_w, src_h = reframe["src"]
     num, den = (int(x) for x in aspect.split(":"))
 
@@ -338,7 +345,7 @@ def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict],
             x = int(min(max(cx * src_w - cw / 2, 0), src_w - cw))
             y = int(min(max(cy * src_h - ch * 0.45, 0), src_h - ch))
             parts.append(f"crop={cw}:{ch}:{x}:{y},scale={out_w}:{half_h}:flags=lanczos,setsar=1")
-        return (f"[0:v]split=2[t][b];[t]{parts[0]}[top];[b]{parts[1]}[bot];"
+        return (f"{src_label}split=2[t][b];[t]{parts[0]}[top];[b]{parts[1]}[bot];"
                 f"[top][bot]vstack=inputs=2[base]"), []
 
     # follow: crop x changes every output frame (sendcmd), y centred
@@ -365,9 +372,51 @@ def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict],
     with open(os.path.join(work_dir, cmd_name), "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
     x0 = int(min(max(path[0][1] * src_w - cw / 2, 0), src_w - cw))
-    graph = (f"[0:v]sendcmd=f={cmd_name},crop@rf=w={cw}:h={ch}:x={x0}:y={y},"
+    graph = (f"{src_label}sendcmd=f={cmd_name},crop@rf=w={cw}:h={ch}:x={x0}:y={y},"
              f"scale={out_w}:{out_h}:flags=lanczos,setsar=1[base]")
     return graph, [os.path.join(work_dir, cmd_name)]
+
+
+TARGET_LUFS = -14
+
+
+def measure_loudness(video_path: str, start: float, end: float) -> Optional[Dict[str, str]]:
+    """Loudness of [start, end] (audio only, fast). Returns loudnorm's measured
+    values, or None if it couldn't be measured (e.g. silence)."""
+    cmd = [_get_ffmpeg_exe(), "-hide_banner", "-nostdin", "-ss", f"{start:.3f}", "-i", video_path,
+           "-t", f"{end - start:.3f}", "-vn",
+           "-af", f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, timeout=600, creationflags=_NO_WINDOW)
+        text = proc.stderr.decode("utf-8", errors="replace")
+        blob = text[text.rindex("{"): text.rindex("}") + 1]
+        data = json.loads(blob)
+        if float(data["input_i"]) < -60:      # near-silent: nothing sensible to normalise
+            return None
+        return {k: data[k] for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
+    except Exception as e:
+        logger.info(f"Loudness measurement skipped: {e}")
+        return None
+
+
+def _cut_graph(segments: List[tuple], has_audio: bool) -> str:
+    """Keep only `segments` (clip-relative seconds) and join them: [cv] (+ [ca]).
+    A 10 ms audio fade at each joint avoids clicks."""
+    n = len(segments)
+    parts = [f"[0:v]split={n}" + "".join(f"[vs{i}]" for i in range(n))]
+    if has_audio:
+        parts.append(f"[0:a]asplit={n}" + "".join(f"[as{i}]" for i in range(n)))
+    joins = []
+    for i, (a, b) in enumerate(segments):
+        parts.append(f"[vs{i}]trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
+        joins.append(f"[v{i}]")
+        if has_audio:
+            fade_out = max(0.0, (b - a) - 0.01)
+            parts.append(f"[as{i}]atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS,"
+                         f"afade=t=in:d=0.01,afade=t=out:st={fade_out:.3f}:d=0.01[a{i}]")
+            joins.append(f"[a{i}]")
+    parts.append("".join(joins) + f"concat=n={n}:v=1:a={1 if has_audio else 0}[cv]" + ("[ca]" if has_audio else ""))
+    return ";".join(parts)
 
 
 def render_clip(
@@ -381,19 +430,44 @@ def render_clip(
     work_dir: Optional[str] = None,
     timeout: int = 1800,
     reframe: Optional[dict] = None,
+    segments: Optional[List[tuple]] = None,
+    normalize_audio: bool = False,
 ) -> str:
-    """Frame-accurate render of [start, end]: crop to aspect (centre, follow
-    a face, or two-person split), scale, optionally burn captions, encode
-    H.264 (or best available) + AAC."""
+    """Frame-accurate render of [start, end].
+
+    Optional steps, in order: keep only `segments` (pause/filler removal,
+    clip-relative seconds), crop (centre / follow a face / two-person split),
+    scale, burn captions (ass_text must already use the output timeline),
+    encode H.264 (or best available) + AAC, normalise loudness to about -14 LUFS.
+    """
     if end <= start:
         raise ValueError("end must be greater than start")
     out_w, out_h = ASPECT_SIZES[aspect]
     enc = detect_encoder()
     work_dir = work_dir or str(TEMP_DIR)
+    info = probe_video(video_path)
+    has_audio = bool(info.get("has_audio"))
+    fps = info.get("fps") if info.get("fps") and 5 <= info["fps"] <= 120 else 30.0
 
-    graph, temp_files = _reframe_graph(aspect, out_w, out_h, reframe, work_dir)
+    graph_parts = []
+    v_label, a_label = "[0:v]", "[0:a]" if has_audio else None
+    duration = end - start
+    if segments and not (len(segments) == 1 and segments[0][0] <= 0.001 and segments[0][1] >= duration - 0.001):
+        # Snap cut points to the source frame grid so every kept piece has
+        # exactly the same video and audio length: no lip-sync drift, however
+        # many cuts there are.
+        snapped = []
+        for a, b in segments:
+            a2, b2 = round(a * fps) / fps, round(b * fps) / fps
+            if b2 - a2 >= 1 / fps:
+                snapped.append((a2, b2))
+        segments = snapped or [(0.0, duration)]
+        graph_parts.append(_cut_graph(segments, has_audio))
+        v_label, a_label = "[cv]", ("[ca]" if has_audio else None)
+
+    rgraph, temp_files = _reframe_graph(aspect, out_w, out_h, reframe, work_dir, src_label=v_label)
+    graph_parts.append(rgraph)
     tail = []
-    ass_name = None
     if ass_text:
         # Run FFmpeg inside work_dir and refer to the .ass file by a plain
         # relative name: avoids filter-escaping problems with Windows paths
@@ -404,14 +478,33 @@ def render_clip(
         temp_files.append(os.path.join(work_dir, ass_name))
         tail.append(f"subtitles={ass_name}")
     tail.append("format=yuv420p" if enc in ("libx264", "mpeg4") else "format=nv12")
-    graph += f";[base]{','.join(tail)}[v]"
+    graph_parts.append(f"[base]{','.join(tail)}[v]")
+
+    audio_map = []
+    if has_audio:
+        if normalize_audio:
+            # Two-pass EBU R128 normalisation to -14 LUFS (typical for social
+            # video): pass 1 measures the clip's audio, pass 2 applies an
+            # exact linear gain (falls back to one-pass if measuring fails).
+            m = measure_loudness(video_path, start, end)
+            if m:
+                ln = (f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+                      f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true")
+            else:
+                ln = f"loudnorm=I={TARGET_LUFS}:TP=-1.5:LRA=11"
+            graph_parts.append(f"{a_label}{ln},aresample=48000[a]")
+            audio_map = ["-map", "[a]"]
+        elif a_label == "[ca]":
+            audio_map = ["-map", "[ca]"]
+        else:
+            audio_map = ["-map", "0:a:0"]
 
     tmp = _temp_output(output_path)
     args = [
         "-ss", f"{start:.3f}", "-i", os.path.abspath(video_path),
-        "-t", f"{end - start:.3f}",
-        "-filter_complex", graph,
-        "-map", "[v]", "-map", "0:a:0?",
+        "-t", f"{duration:.3f}",
+        "-filter_complex", ";".join(graph_parts),
+        "-map", "[v]", *audio_map,
         "-filter_threads", "2",
         *_encoder_args(enc, quality, out_h),
         "-r", "30",
@@ -446,6 +539,8 @@ def export_clip(
     caption_options: Optional[dict] = None,
     save_srt: bool = True,
     reframe_mode: str = "center",
+    tighten: Optional[dict] = None,
+    normalize_audio: bool = False,
 ) -> str:
     """Render a clip from the database into EXPORTS_DIR. Returns the path.
 
@@ -464,13 +559,29 @@ def export_clip(
         if video is None or not os.path.isfile(video.storage_path):
             raise FileNotFoundError(f"Source video for clip {clip_id} is missing")
 
+        from app.services.captions import transcript_for
+        from app.services.video.tighten import TightenOptions, TimeMap, plan_cuts, remap_path, remap_words
+
         words, segments, _edited = caption_words_for(db, clip)
+
+        # Pause/filler removal: plan kept parts, then re-time captions and the
+        # crop path onto the shortened clip so everything stays in sync.
+        t_opts = TightenOptions.from_dict(tighten)
+        keep, _stats = [(0.0, clip.end_time - clip.start_time)], None
+        if t_opts.active:
+            t = transcript_for(db, clip)
+            keep, _stats = plan_cuts(words, clip.start_time, clip.end_time, t_opts,
+                                     envelope=(t.audio_features if t else None))
+        tmap = TimeMap(keep)
+        out_words = remap_words(words, clip.start_time, tmap)   # times start at 0
+        out_len = tmap.duration
+
         ass_text = None
         if burn_subtitles:
             w, h = ASPECT_SIZES[aspect]
             options = caption_options_for(clip, caption_options)
-            ass_text = build_ass(clip.start_time, clip.end_time, w, h,
-                                 words=words, segments=segments, options=options)
+            ass_text = build_ass(0.0, out_len, w, h, words=out_words,
+                                 segments=None if out_words else segments, options=options)
 
         EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}.mp4"
@@ -478,12 +589,14 @@ def export_clip(
         from app.services.reframing import plan as plan_reframe
 
         reframe, _info = plan_reframe(db, clip, video, aspect, reframe_mode)
+        if reframe and reframe.get("mode") == "follow" and len(keep) > 1:
+            reframe = {**reframe, "path": remap_path(reframe["path"], tmap), "duration": out_len}
         render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
-                    reframe=reframe)
+                    reframe=reframe, segments=keep, normalize_audio=normalize_audio)
 
         if save_srt:
-            cues = caption_cues(words, clip.start_time, clip.end_time)
+            cues = caption_cues(out_words, 0.0, out_len)
             if cues:
                 srt_path = os.path.splitext(output_path)[0] + ".srt"
                 tmp = _temp_output(srt_path)

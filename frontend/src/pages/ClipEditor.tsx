@@ -8,6 +8,7 @@ import {
   CardTitle,
   CardDescription,
   CardContent,
+  Toggle,
   VideoPlayer,
   ProgressBar,
   Badge,
@@ -15,7 +16,7 @@ import {
   SkeletonText,
 } from "../components/ui"
 import { CaptionsPanel } from "../components/CaptionsPanel"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -40,6 +41,9 @@ export const ClipEditor = () => {
   const [reframe, setReframe] = useState<ReframeMode>("auto")
   const [framing, setFraming] = useState<ReframeInfo | null>(null)
   const [checkingFraming, setCheckingFraming] = useState(false)
+  const [tighten, setTighten] = useState<TightenOptions>({ remove_pauses: false, max_pause: 0.6, remove_fillers: false })
+  const [normalize, setNormalize] = useState(true)
+  const [tightStats, setTightStats] = useState<TightenStats | null>(null)
   const [quality, setQuality] = useState<Quality>("medium")
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -64,6 +68,8 @@ export const ClipEditor = () => {
         setSubtitles(s.burn_subtitles)
         setQuality(s.video_quality)
         setReframe(s.reframe_mode ?? "auto")
+        setTighten({ remove_pauses: s.remove_pauses, max_pause: s.max_pause, remove_fillers: s.remove_fillers })
+        setNormalize(s.normalize_audio)
         if (last.status !== "not_started") setExp(last)
         setFiles(await api.listExports(clipId))
       } catch (e) {
@@ -86,6 +92,22 @@ export const ClipEditor = () => {
       (e) => setError(errorMessage(e)),
     )
   }, [runningExport, clipId])
+
+  // Live "saves N s" preview for pause/filler removal (nothing is rendered)
+  useEffect(() => {
+    if (!clip || !(tighten.remove_pauses || tighten.remove_fillers)) {
+      setTightStats(null)
+      return
+    }
+    let alive = true
+    api
+      .tightenPreview(clip.id, tighten)
+      .then((s) => alive && setTightStats(s))
+      .catch(() => alive && setTightStats(null))
+    return () => {
+      alive = false
+    }
+  }, [clip?.id, clip?.start_time, clip?.end_time, tighten])
 
   const dirty = clip != null && (title !== (clip.title || "") || start !== clip.start_time || end !== clip.end_time)
 
@@ -118,6 +140,8 @@ export const ClipEditor = () => {
           video_quality: quality,
           captions: captionOptions ?? undefined,
           reframe,
+          tighten,
+          normalize_audio: normalize,
         }),
       )
     } catch (e) {
@@ -382,6 +406,47 @@ export const ClipEditor = () => {
                   <p className="text-[11px] text-slate-500 mt-1">Green box = what the video will show; yellow = detected faces.</p>
                 </div>
               )}
+              <div className="mt-5 pt-4 border-t border-slate-700">
+                <Toggle
+                  label="Remove pauses"
+                  description="Cuts silent gaps between words (sound that isn't silence is kept)"
+                  checked={tighten.remove_pauses}
+                  onChange={(v) => setTighten((t) => ({ ...t, remove_pauses: v }))}
+                />
+                {tighten.remove_pauses && (
+                  <div className="flex items-center gap-2 mb-3 ml-1">
+                    <span className="text-xs text-slate-400">Pauses longer than</span>
+                    <select
+                      value={tighten.max_pause}
+                      onChange={(e) => setTighten((t) => ({ ...t, max_pause: parseFloat(e.target.value) }))}
+                      className="bg-slate-900 border border-slate-600 rounded px-2 py-1 text-slate-100 text-xs outline-none"
+                    >
+                      {[0.4, 0.6, 0.8, 1.0, 1.5].map((v) => (
+                        <option key={v} value={v}>
+                          {v} s
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <Toggle
+                  label="Remove filler words"
+                  description='"um", "uh"… only where Whisper wrote them down'
+                  checked={tighten.remove_fillers}
+                  onChange={(v) => setTighten((t) => ({ ...t, remove_fillers: v }))}
+                />
+                {tightStats && (tighten.remove_pauses || tighten.remove_fillers) && (
+                  <p className="text-xs text-emerald-300 ml-1 mb-2">
+                    {tightStats.removed_seconds > 0
+                      ? `Saves ${tightStats.removed_seconds.toFixed(1)} s: ${tightStats.original_seconds.toFixed(1)} → ${tightStats.final_seconds.toFixed(1)} s`
+                      : "Nothing to remove in this clip"}
+                    {tightStats.removed_pauses > 0 && ` · ${tightStats.removed_pauses} pause(s)`}
+                    {tightStats.removed_fillers > 0 && ` · ${tightStats.removed_fillers} filler(s)`}
+                    {tightStats.kept_noisy_gaps > 0 && ` · ${tightStats.kept_noisy_gaps} gap(s) kept (not silent)`}
+                  </p>
+                )}
+                <Toggle label="Normalise loudness" description="Even volume at about −14 LUFS, typical for social video" checked={normalize} onChange={setNormalize} />
+              </div>
               <label className="block text-sm font-medium text-slate-300 mt-5 mb-1">Quality</label>
               <select
                 value={quality}
