@@ -269,12 +269,12 @@ export interface EmptyStateProps {
   color?: string
 }
 
-export const EmptyState = ({ icon: Icon, title, description, action, color = "slate-500" }: EmptyStateProps) => {
+export const EmptyState = ({ icon, title, description, action, color = "slate-500" }: EmptyStateProps) => {
   return (
     <Card>
       <div className="p-8 text-center">
         <div className={"w-16 h-16 rounded-lg bg-" + color + "/10 text-" + color + " mx-auto mb-4 flex items-center justify-center"}>
-          <Icon className="w-8 h-8" />
+          {icon}
         </div>
         <h3 className="text-lg font-bold text-slate-100 mb-2">{title}</h3>
         <p className="text-sm text-slate-400 mb-6">{description}</p>

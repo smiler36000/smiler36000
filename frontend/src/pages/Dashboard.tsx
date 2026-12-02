@@ -5,6 +5,8 @@ import {
   Upload,
   Sparkles,
   Download,
+  Film,
+  Activity,
   Settings as SettingsIcon,
   ClipboardList,
   Play,

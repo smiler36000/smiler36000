@@ -1,74 +1,91 @@
 """Configuration module for ClipPilot AI.
 
 Central configuration for FFmpeg/FFprobe paths, storage locations,
-and other application settings. Allows using locally bundled tools
-without requiring global Windows installation or PATH modification.
+and other application settings.
 
-FFmpeg and FFprobe paths are configured for local bundled execution.
-Storage locations default to D: drive but can be overridden via
-CLIPPILOT_STORAGE environment variable.
+Paths are resolved in this order:
+  1. Environment variables (or a `.env` file in the project root)
+  2. Defaults computed from where the project folder lives, so the
+     project keeps working if its parent folder is renamed or moved.
+
+Default layout (relative to the project root `ClipPilot AI`):
+  ../ClipPilotAI/tools/ffmpeg/ffmpeg-master-latest-win64-lgpl/bin/  FFmpeg + FFprobe
+  ../ClipPilotData/{uploads,temp,exports,models}                   app data
+  backend/app/database.db                                          SQLite DB
+
+Everything stays on the drive that holds the project (D:). Temporary
+files and AI model downloads are redirected there as well, so nothing
+large is written to C:.
 """
 
 import os
 import logging
+import tempfile
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
 # ============================================================
+# Project root and .env loading
+# ============================================================
+# backend/app/config.py -> parents[2] is the project root ("ClipPilot AI")
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_DIR = PROJECT_ROOT / "backend"
+
+try:
+    from dotenv import load_dotenv
+
+    # Real environment variables win over values in .env
+    load_dotenv(PROJECT_ROOT / ".env", override=False)
+except ImportError:  # python-dotenv is optional
+    pass
+
+
+def _env_path(name: str, default: Path) -> Path:
+    """Return a Path from an environment variable, or the default."""
+    value = os.environ.get(name, "").strip().strip('"')
+    return Path(value).expanduser().resolve() if value else default
+
+
+# ============================================================
 # FFmpeg / FFprobe Configuration
 # ============================================================
-# Local bundled FFmpeg paths - do not require global Windows installation.
-# These paths are absolute and point to the included FFmpeg build.
+# Locally installed FFmpeg - no global install or PATH change needed.
+_DEFAULT_FFMPEG_BIN = (
+    PROJECT_ROOT.parent / "ClipPilotAI" / "tools" / "ffmpeg"
+    / "ffmpeg-master-latest-win64-lgpl" / "bin"
+)
+FFMPEG_BIN_DIR = _env_path("CLIPPILOT_FFMPEG_DIR", _DEFAULT_FFMPEG_BIN)
+FFMPEG_EXE = _env_path("CLIPPILOT_FFMPEG", FFMPEG_BIN_DIR / "ffmpeg.exe")
+FFPROBE_EXE = _env_path("CLIPPILOT_FFPROBE", FFMPEG_BIN_DIR / "ffprobe.exe")
 
-# FFmpeg executable - local bundled build
-FFMPEG_EXE = Path(r"D:\ClipPilotAI\tools\ffmpeg\ffmpeg-master-latest-win64-lgpl\bin\ffmpeg.exe")
 
-# FFprobe executable - local bundled build
-FFPROBE_EXE = Path(r"D:\ClipPilotAI\tools\ffmpeg\ffmpeg-master-latest-win64-lgpl\bin\ffprobe.exe")
-
-# Verify executables exist at startup
 def _validate_executables_on_import():
-    """Check that FFmpeg and FFprobe executables exist."""
-    global FFMPEG_EXE, FFPROBE_EXE
-    
-    if not FFMPEG_EXE.is_file():
-        logger.error(f"FFmpeg not found at: {FFMPEG_EXE}")
-    
-    if not FFPROBE_EXE.is_file():
-        logger.error(f"FFprobe not found at: {FFPROBE_EXE}")
-    
-    if not FFMPEG_EXE.is_file() or not FFPROBE_EXE.is_file():
-        missing = []
-        if not FFMPEG_EXE.is_file():
-            missing.append(f"FFmpeg: {FFMPEG_EXE}")
-        if not FFPROBE_EXE.is_file():
-            missing.append(f"FFprobe: {FFPROBE_EXE}")
-        
-        error_msg = (
-            f"ClipPilot AI requires FFmpeg and FFprobe to function.\n"
-            f"Missing executables:\n" + "\n".join(missing) + "\n\n"
-            f"Expected locations:\n"
-            f"  FFmpeg:   {FFMPEG_EXE}\n"
-            f"  FFprobe:  {FFPROBE_EXE}\n\n"
-            f"Please ensure FFmpeg is installed at the expected location, "
-            f"or set the CLIPPILOT_STORAGE environment variable "
-            f"to point to your installation directory."
+    """Fail fast with a clear message if FFmpeg or FFprobe is missing."""
+    missing = [
+        f"  {label}: {path}"
+        for label, path in (("FFmpeg", FFMPEG_EXE), ("FFprobe", FFPROBE_EXE))
+        if not path.is_file()
+    ]
+    if missing:
+        raise RuntimeError(
+            "ClipPilot AI requires FFmpeg and FFprobe.\n"
+            "Not found:\n" + "\n".join(missing) + "\n\n"
+            "Fix: set CLIPPILOT_FFMPEG_DIR (folder containing ffmpeg.exe and "
+            "ffprobe.exe), or CLIPPILOT_FFMPEG / CLIPPILOT_FFPROBE (full paths), "
+            f"in {PROJECT_ROOT / '.env'} or as environment variables."
         )
-        raise RuntimeError(error_msg)
+
 
 _validate_executables_on_import()
 
 # ============================================================
 # Storage Configuration
 # ============================================================
-# Base storage directory - defaults to D: drive, overrideable via env var
-CLIPPILOT_STORAGE = Path(os.environ.get(
-    "CLIPPILOT_STORAGE",
-    r"D:\ClipPilotData"
-))
+# Base storage directory - next to the project folder by default
+CLIPPILOT_STORAGE = _env_path("CLIPPILOT_STORAGE", PROJECT_ROOT.parent / "ClipPilotData")
 
-# Temporary files directory (processed intermediate files)
+# Temporary files directory (intermediate audio/video files)
 TEMP_DIR = CLIPPILOT_STORAGE / "temp"
 
 # Exports directory (exported MP4 files)
@@ -77,34 +94,41 @@ EXPORTS_DIR = CLIPPILOT_STORAGE / "exports"
 # Uploads directory (user uploaded videos)
 UPLOADS_DIR = CLIPPILOT_STORAGE / "uploads"
 
-# Ensure storage directories exist on import
-for dir_path in [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR]:
-    dir_path.mkdir(parents=True, exist_ok=True)
-    logger.info(f"Storage directory ensured: {dir_path}")
+# AI model cache (Whisper weights downloaded from Hugging Face)
+MODELS_DIR = CLIPPILOT_STORAGE / "models"
+
+_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR]
 
 
 def ensure_directories():
-    """Ensure all required storage directories exist.
-
-    Creates TEMP_DIR, EXPORTS_DIR, and UPLOADS_DIR if they don't exist.
-    This can be called explicitly if needed, though directories are also
-    created on module import.
-    """
-    for dir_path in [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR]:
+    """Ensure all required storage directories exist."""
+    for dir_path in _STORAGE_DIRS:
         dir_path.mkdir(parents=True, exist_ok=True)
         logger.info(f"Storage directory ensured: {dir_path}")
 
-# Database path - in application directory
-DATABASE_PATH = Path(r"D:\ClipPilot AI\backend\app\database.db")
+
+ensure_directories()
+
+# Keep temp files and model downloads off C:.
+# - tempfile.* (used by the transcription service) now writes to TEMP_DIR.
+# - Hugging Face / faster-whisper download models into MODELS_DIR.
+# setdefault: an explicit user setting always wins.
+tempfile.tempdir = str(TEMP_DIR)
+os.environ.setdefault("HF_HOME", str(MODELS_DIR / "huggingface"))
+os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+
+# Database path - in the backend app directory by default
+DATABASE_PATH = _env_path("CLIPPILOT_DB", BACKEND_DIR / "app" / "database.db")
 
 # ============================================================
 # Application Settings
 # ============================================================
 
 # Whisper model configuration
-WHISPER_MODEL_SIZE = "tiny"        # Initial default model
+WHISPER_MODEL_SIZE = os.environ.get("CLIPPILOT_WHISPER_MODEL", "tiny")
 WHISPER_COMPUTE_TYPE = "int8"      # CPU int8 inference for 8 GB RAM systems
 WHISPER_DEVICE = "cpu"             # Always use CPU
+WHISPER_MODELS_DIR = MODELS_DIR / "whisper"
 
 # Video processing limits
 MAX_VIDEO_SIZE = 2 * 1024 * 1024 * 1024   # 2GB maximum for 8 GB RAM systems
@@ -122,16 +146,19 @@ SUPPORTED_VIDEO_EXTENSIONS = [
 # ============================================================
 
 __all__ = [
+    "PROJECT_ROOT",
     "FFMPEG_EXE",
     "FFPROBE_EXE",
     "CLIPPILOT_STORAGE",
     "TEMP_DIR",
     "EXPORTS_DIR",
     "UPLOADS_DIR",
+    "MODELS_DIR",
     "DATABASE_PATH",
     "WHISPER_MODEL_SIZE",
     "WHISPER_COMPUTE_TYPE",
     "WHISPER_DEVICE",
+    "WHISPER_MODELS_DIR",
     "MAX_VIDEO_SIZE",
     "MAX_CLIP_DURATION",
     "MIN_CLIP_DURATION",

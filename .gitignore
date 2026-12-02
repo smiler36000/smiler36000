@@ -28,3 +28,8 @@ exports/
 .vscode/
 .idea/
 *.swp
+# Stray Vite cache
+.vite/
+
+# Local config (keep the example)
+!.env.example
