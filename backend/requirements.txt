@@ -1,0 +1,26 @@
+# FastAPI and web
+fastapi
+uvicorn[standard]
+
+# AI and video processing
+faster-whisper
+moviepy
+opencv-python
+imageio
+imageio-ffmpeg
+
+# FFmpeg integration (via moviepy and subprocess)
+ffmpeg-python
+
+# Scene detection
+scenedetect
+
+# Database
+sqlalchemy
+
+# Utilities
+python-dotenv
+pydantic
+
+# CORS and HTTP
+python-multipart

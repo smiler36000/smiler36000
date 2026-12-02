@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+venv/
+.env
+*.db
+
+# Frontend
+node_modules/
+dist/
+*.tgz
+
+# FFmpeg temp files
+tmp/
+*.tmp
+
+# Export exports
+exports/
+
+# Video processing temp files
+*.mp4
+*.wav
+
+# IDE
+.vscode/
+.idea/
+*.swp
