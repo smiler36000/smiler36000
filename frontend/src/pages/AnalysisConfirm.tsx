@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { Sparkles, X, Clock, Film, AlertCircle, Info, ImageOff, Link2 } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, Toggle } from "../components/ui"
-import { api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo } from "../api"
+import { api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo, type LengthPreset } from "../api"
 
 /** "about 40 s", "about 3 min" */
 const approx = (s: number) => (s < 90 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60)} min`)
@@ -54,6 +54,7 @@ export const AnalysisConfirm = () => {
   const projectId = parseInt(params.get("project") || "0")
   const [data, setData] = useState<AnalysisPreview | null>(null)
   const [retranscribe, setRetranscribe] = useState(false)
+  const [lengthPreset, setLengthPreset] = useState<LengthPreset | null>(null)
   const [starting, setStarting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -72,7 +73,7 @@ export const AnalysisConfirm = () => {
     setStarting(true)
     setError(null)
     try {
-      await api.startProcessing(projectId, { retranscribe })
+      await api.startProcessing(projectId, { retranscribe, length_preset: lengthPreset })
       navigate(`/clip-finder?project=${projectId}`)
     } catch (e) {
       setError(errorMessage(e))
@@ -196,6 +197,28 @@ export const AnalysisConfirm = () => {
                   </li>
                 )}
               </ul>
+
+              <div className="mt-4">
+                <label className="block text-xs text-slate-400 mb-1">Clip length</label>
+                <div className="flex flex-wrap gap-2">
+                  {([[null, `Settings (${data.settings.min_clip_duration}-${data.settings.max_clip_duration} s)`] as const, ...Object.entries(data.length_presets)]).map(
+                    ([key, label]) => (
+                      <button
+                        key={key ?? "default"}
+                        type="button"
+                        disabled={starting}
+                        onClick={() => setLengthPreset(key as LengthPreset | null)}
+                        className={
+                          "px-3 py-1.5 rounded-lg text-xs border " +
+                          (lengthPreset === key ? "bg-purple-600/20 border-purple-500 text-white" : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500")
+                        }
+                      >
+                        {label}
+                      </button>
+                    ),
+                  )}
+                </div>
+              </div>
 
               {(est.transcript_reusable || retranscribe) && (
                 <div className="mt-4">

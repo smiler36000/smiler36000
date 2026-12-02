@@ -24,6 +24,16 @@ SETTINGS_PATH = CLIPPILOT_STORAGE / "settings.json"
 _lock = threading.Lock()
 
 AspectRatio = Literal["9:16", "1:1", "16:9"]
+
+# Clip length presets offered on the "Ready to analyse" screen
+LENGTH_PRESETS = {
+    "short": {"label": "Short (15-30 s)", "min_clip_duration": 15, "default_target_duration": 18,
+              "ideal_max_duration": 28, "max_clip_duration": 30},
+    "medium": {"label": "Medium (30-60 s)", "min_clip_duration": 30, "default_target_duration": 35,
+               "ideal_max_duration": 50, "max_clip_duration": 60},
+    "long": {"label": "Long (60-90 s)", "min_clip_duration": 60, "default_target_duration": 65,
+             "ideal_max_duration": 85, "max_clip_duration": 90},
+}
 Quality = Literal["low", "medium", "high"]
 
 

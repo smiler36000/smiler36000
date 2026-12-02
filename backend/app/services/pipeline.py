@@ -15,6 +15,9 @@ import time
 
 from app.database import SessionLocal, Project, Video, ProcessingJob, Transcript, Clip, Export
 from app.services.ai.clip_detection import detect_clips
+from app.services.ai.clip_detection.v2 import detect_v2
+from app.services.ai.coherence import get_coherence_scorer
+from app.services.ai.transcription.service import audio_envelope_for_video
 from app.services.ai.transcription.service import transcribe_video, TranscriptionCancelled
 from app.services.video.service import probe_video, export_clip
 from app.settings_store import load_settings
@@ -109,7 +112,11 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             if saved is not None:
                 # Same video, same model: Whisper would produce the same result
                 progress(base + share * 0.85, f"Reusing saved transcript ({video.filename})", force=True)
-                result = {"segments": saved.segments, "word_timestamps": saved.word_timestamps or []}
+                if not saved.audio_features:
+                    # Transcripts from before Phase 3: measure loudness once (no Whisper)
+                    saved.audio_features = audio_envelope_for_video(video.storage_path)
+                result = {"segments": saved.segments, "word_timestamps": saved.word_timestamps or [],
+                          "audio_features": saved.audio_features}
             else:
                 reused_all = False
                 result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model)
@@ -124,6 +131,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                     segments=result["segments"],
                     word_timestamps=result["word_timestamps"],
                     whisper_model=settings.whisper_model,
+                    audio_features=result.get("audio_features"),
                 ))
 
             # 3. Detect clips
@@ -143,12 +151,16 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             for c in replaceable:
                 db.delete(c)
             kept_visible = sum(1 for c in kept if c.status != "rejected")
-            found = detect_clips(
-                result["segments"],
-                settings.detection_config(),
-                exclude=[(c.start_time, c.end_time) for c in kept],
-                limit=max(0, settings.max_clips - kept_visible),
-            )
+            config = settings.detection_config()
+            config.update(opts.get("durations") or {})       # per-run length preset
+            exclude = [(c.start_time, c.end_time) for c in kept]
+            limit = max(0, settings.max_clips - kept_visible)
+            if result.get("word_timestamps"):
+                # v2: whole sentences + audio/delivery signals, with reasons
+                found = detect_v2(result["word_timestamps"], config, envelope=result.get("audio_features"),
+                                  exclude=exclude, limit=limit, coherence=get_coherence_scorer())
+            else:
+                found = detect_clips(result["segments"], config, exclude=exclude, limit=limit)
             kept_total += len(kept)
 
             for c in found:
@@ -161,6 +173,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                     title=c["title"],
                     score=c["score"],
                     status="pending",
+                    score_details=c.get("details"),
                 ))
             all_clips.extend(found)
 

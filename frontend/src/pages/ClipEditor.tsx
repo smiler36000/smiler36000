@@ -283,14 +283,28 @@ export const ClipEditor = () => {
               {clip.breakdown && (
                 <div className="flex flex-wrap gap-2 mt-4">
                   {Object.entries(clip.breakdown)
-                    .filter(([, v]) => v > 0)
+                    .filter(([, v]) => v !== 0)
                     .map(([k, v]) => (
-                      <Badge key={k} variant="secondary">
-                        {k} +{Math.round(v)}
+                      <Badge key={k} variant={v < 0 ? "warning" : "secondary"}>
+                        {k.replace(/_/g, " ")} {v > 0 ? "+" : ""}
+                        {Math.round(v)}
                       </Badge>
                     ))}
                 </div>
               )}
+              {clip.reasons && clip.reasons.length > 0 && (
+                <ul className="mt-3 space-y-1 text-xs">
+                  {clip.reasons.map((r) => (
+                    <li key={r} className={/mid-thought|pauses|earlier context/.test(r) ? "text-amber-300" : "text-emerald-300"}>
+                      {r}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <p className="text-[11px] text-slate-500 mt-2">
+                The score estimates how engaging the moment is likely to be (wording, opening, delivery, pauses). It can't predict how a
+                clip will actually perform.
+              </p>
             </CardContent>
           </Card>
         </div>

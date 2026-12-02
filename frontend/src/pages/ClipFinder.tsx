@@ -313,7 +313,17 @@ export const ClipFinder = () => {
                       </div>
                     </div>
                   </div>
-                  <p className="text-xs text-slate-400 line-clamp-4 mb-4">{clip.text}</p>
+                  <p className="text-xs text-slate-400 line-clamp-4 mb-3">{clip.text}</p>
+                  {clip.reasons && clip.reasons.length > 0 && (
+                    <ul className="mb-4 space-y-0.5">
+                      {clip.reasons.slice(0, 3).map((r) => (
+                        <li key={r} className={"text-[11px] " + (/mid-thought|pauses|earlier context/.test(r) ? "text-amber-300" : "text-emerald-300")}>
+                          {/mid-thought|pauses|earlier context/.test(r) ? "– " : "+ "}
+                          {r}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   <div className="flex justify-between items-center">
                     <span className="text-xs text-slate-500">
                       {formatTime(clip.start_time)} – {formatTime(clip.end_time)}

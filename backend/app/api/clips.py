@@ -54,10 +54,15 @@ def clip_to_dict(db: Session, c: Clip, detail: bool = False) -> dict:
         "export_path": c.export_path,
         "user_edited": bool(c.user_edited),
         "created_at": c.created_at,
+        "reasons": (c.score_details or {}).get("reasons", []),
     }
     segments, words = _transcript(db, c.video_id)
     data["text"] = text_for_range(segments, c.start_time, c.end_time, words=words)
-    if detail:
+    if detail and c.score_details:
+        data["breakdown"] = c.score_details.get("breakdown")
+        data["thumbnail_path"] = c.thumbnail_path
+        data["subtitle_path"] = c.subtitle_path
+    elif detail:
         data["breakdown"] = ClipDetectionService().score_clip(
             {"start": c.start_time, "end": c.end_time, "text": data["text"]}, segments
         )["breakdown"] if segments else None
