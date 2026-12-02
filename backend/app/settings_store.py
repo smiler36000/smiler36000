@@ -63,6 +63,8 @@ class Settings(BaseModel):
     export_resolution: Literal["1080", "720"] = "1080"
     export_fps: Literal[30, 60] = 30          # 60 is used only for 50/60 fps sources
     brand_kit_id: Optional[str] = None        # default brand kit for exports (None = no branding)
+    # Speaker detection during analysis (experimental, optional models)
+    detect_speakers: bool = False
 
     @model_validator(mode="after")
     def _check_durations(self):

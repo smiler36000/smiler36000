@@ -25,6 +25,7 @@ MODEL_SIZES_MB = {"tiny": 75, "base": 145, "small": 485}
 OVERHEAD_SECONDS = 8                  # model load + probing + clip detection
 DETECTION_ONLY_SECONDS = 4            # when the saved transcript is reused
 HISTORY_JOBS = 10
+SPEAKER_RATE = 0.23                   # speaker detection, s per video second (measured here, 2026-12-02)
 
 
 def model_downloaded(model: str) -> bool:
@@ -52,7 +53,8 @@ def processing_rate(db, model: str) -> tuple:
         project = db.get(Project, j.project_id)
         duration = project.total_duration if project else 0
         if duration and duration >= 20:
-            seconds = (j.completed_at - j.started_at).total_seconds()
+            # speaker detection time isn't transcription time
+            seconds = (j.completed_at - j.started_at).total_seconds() - (j.speaker_seconds or 0)
             if seconds > 0:
                 ratios.append(seconds / duration)
         if len(ratios) >= HISTORY_JOBS:

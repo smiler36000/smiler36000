@@ -12,6 +12,9 @@ Score (0-100), all computed locally and explained in `reasons`:
   energy     up to 12  louder / more dynamic than the rest of the video
   pace       up to 8   lively speaking rate (not rushed, not dragging)
   coherence  up to 7   optional: sentences stay on one topic (local MiniLM model)
+  speakers   -6..+6    optional (speaker detection): starts as a speaker begins,
+                       question-and-answer exchange; penalty if it opens on an
+                       answer whose question (another speaker) is cut off
   penalties  starts mid-thought ("And...", "That's why..."), dead air
 
 Honest limits: these are heuristics tuned for spoken content. They estimate
@@ -95,6 +98,7 @@ def detect_v2(
     exclude: Optional[List[tuple]] = None,
     limit: Optional[int] = None,
     coherence: Optional[Callable[[List[str]], Optional[float]]] = None,
+    speakers: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     v1 = ClipDetectionService(config)
     cfg = v1.config
@@ -110,6 +114,11 @@ def detect_v2(
     audio = _AudioStats(envelope, [w for s in sentences for w in s["words"]])
     rates = [len(s["words"]) / max(0.5, s["end"] - s["start"]) for s in sentences if len(s["words"]) >= 4]
     median_rate = statistics.median(rates) if rates else 2.5
+    # Who says each sentence (only when speaker detection found 2+ people)
+    spk = None
+    if speakers and len({t["speaker"] for t in speakers}) >= 2:
+        from app.services.ai.speakers import speaker_at, talk_shares
+        spk = [speaker_at(speakers, s["start"], s["end"]) for s in sentences]
 
     candidates = []
     n = len(sentences)
@@ -202,6 +211,24 @@ def detect_v2(
                     if c > 0.4:
                         reasons.append("Stays on one topic")
 
+            # speakers (optional)
+            if spk is not None:
+                sp = 0.0
+                if i == 0 or (spk[i] is not None and spk[i - 1] is not None and spk[i] != spk[i - 1]):
+                    prev = sentences[i - 1] if i > 0 else None
+                    if prev and prev["text"].rstrip().endswith("?") and sentences[i]["start"] - prev["end"] < 2.5:
+                        sp -= 6; reasons.append("Opens on an answer: the question before it is cut off")
+                    else:
+                        sp += 3; reasons.append("Starts as a speaker begins")
+                in_window = [spk[k] for k in range(i, j + 1) if spk[k] is not None]
+                changes = sum(1 for a, c in zip(in_window, in_window[1:]) if a != c)
+                asked = any(sentences[k]["text"].rstrip().endswith("?") and spk[k] is not None
+                            and k + 1 <= j and spk[k + 1] is not None and spk[k + 1] != spk[k]
+                            for k in range(i, j + 1))
+                if asked:
+                    sp += 3; reasons.append("Question and answer between speakers")
+                b["speakers"] = max(-6.0, min(6.0, sp))
+                window_speakers = len(set(in_window))
             score = round(max(0.0, min(100.0, sum(b.values()))), 1)
             if b["content"] >= 15:
                 reasons.insert(0, "Rich in engaging language")
@@ -217,7 +244,10 @@ def detect_v2(
                 "title": v1._make_title(text),
                 "score": score,
                 "breakdown": b,
-                "details": {"version": 2, "breakdown": b, "reasons": reasons[:5]},
+                "details": {"version": 2, "breakdown": b, "reasons": reasons[:5],
+                            **({"speakers": {"count": window_speakers, "changes": changes,
+                                             "shares": {str(k): v for k, v in talk_shares(speakers, start, end).items()}}}
+                               if spk is not None else {})},
             })
 
     candidates.sort(key=lambda c: (-c["score"], abs(c["duration"] - target)))

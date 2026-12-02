@@ -18,6 +18,7 @@ from app.services.ai.clip_detection import detect_clips
 from app.services.ai.clip_detection.v2 import detect_v2
 from app.services.ai.coherence import get_coherence_scorer
 from app.services.ai.metadata import generate_offline
+from app.services.ai import speakers as speaker_service
 from app.services.ai.transcription.service import audio_envelope_for_video
 from app.services.ai.transcription.service import transcribe_video, TranscriptionCancelled
 from app.services.video.service import probe_video, export_clip
@@ -135,6 +136,25 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                     audio_features=result.get("audio_features"),
                 ))
 
+            # 2b. Speaker detection (optional, experimental). Reuses earlier
+            # results for the same transcript and speaker count.
+            db.flush()
+            t_row = db.query(Transcript).filter(Transcript.video_id == video.id).first()
+            want = opts.get("detect_speakers", settings.detect_speakers)
+            num = opts.get("num_speakers")
+            if want and t_row is not None and speaker_service.available():
+                prev = t_row.speaker_info or {}
+                if t_row.speaker_segments is None or prev.get("requested_speakers") != num:
+                    t0 = time.time()
+                    t_row.speaker_segments, t_row.speaker_info = _detect_speakers(
+                        video, num, cancel,
+                        lambda f, _b=base: progress(_b + share * (0.85 + 0.05 * f),
+                                                    f"Detecting speakers ({video.filename})"))
+                    job.speaker_seconds = (job.speaker_seconds or 0) + (time.time() - t0)
+            elif want and not speaker_service.available():
+                logger.info("Speaker detection requested but its models aren't installed; skipped")
+            speaker_turns = (t_row.speaker_segments or None) if t_row is not None else None
+
             # 3. Detect clips
             progress(base + share * 0.9, f"Finding clips ({video.filename})", status="analysing", force=True)
 
@@ -159,7 +179,8 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             if result.get("word_timestamps"):
                 # v2: whole sentences + audio/delivery signals, with reasons
                 found = detect_v2(result["word_timestamps"], config, envelope=result.get("audio_features"),
-                                  exclude=exclude, limit=limit, coherence=get_coherence_scorer())
+                                  exclude=exclude, limit=limit, coherence=get_coherence_scorer(),
+                                  speakers=speaker_turns)
             else:
                 found = detect_clips(result["segments"], config, exclude=exclude, limit=limit)
             kept_total += len(kept)
@@ -215,6 +236,25 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         _finish_job(db, job_id, "failed", str(e)[:1000])
     finally:
         db.close()
+
+
+def _detect_speakers(video, num_speakers, cancel: threading.Event, on_progress):
+    """Extract the audio once more (a few seconds) and run speaker detection."""
+    import os
+    import uuid
+    from app.config import TEMP_DIR
+    from app.services.video.service import extract_audio_wav
+
+    wav = str(TEMP_DIR / f"audio_{uuid.uuid4().hex}.wav")
+    try:
+        extract_audio_wav(video.storage_path, wav)
+        r = speaker_service.run_on_wav(wav, num_speakers, progress=on_progress, cancelled=cancel.is_set)
+    except speaker_service.SpeakerCancelled:
+        raise TranscriptionCancelled()
+    finally:
+        if os.path.exists(wav):
+            os.remove(wav)
+    return r["segments"], r["info"]
 
 
 def _finish_job(db, job_id: int, status: str, message: str) -> None:

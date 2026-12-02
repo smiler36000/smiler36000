@@ -41,9 +41,22 @@ def caption_words_for(db, clip: Clip) -> tuple:
     """(words, segments, edited): the words to caption this clip with."""
     t = transcript_for(db, clip)
     segments = (t.segments or []) if t else []
+    turns = (t.speaker_segments or []) if t is not None else []
     if clip.caption_words:
-        return clip.caption_words, segments, True
-    return ((t.word_timestamps or []) if t else []), segments, False
+        words, edited = clip.caption_words, True
+    else:
+        words, edited = ((t.word_timestamps or []) if t else []), False
+    if turns:
+        # who said each word (from speaker detection), by time
+        from app.services.ai.speakers import label_words
+        # (only words near the clip are labelled: fast on long transcripts;
+        # all words are still returned)
+        lo, hi = clip.start_time - 5, clip.end_time + 5
+        near = [i for i, w in enumerate(words) if lo <= w.get("start", 0) <= hi]
+        if near:
+            labelled = label_words(words[near[0]: near[-1] + 1], turns)
+            words = list(words[: near[0]]) + labelled + list(words[near[-1] + 1:])
+    return words, segments, edited
 
 
 def words_in_clip(words: List[Dict[str, Any]], start: float, end: float) -> List[Dict[str, Any]]:
