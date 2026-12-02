@@ -79,7 +79,7 @@ export const UrlImport = () => {
                 onChange={(e) => setUrl(e.target.value)}
                 disabled={!!active}
                 placeholder="https://archive.org/download/…/video.mp4"
-                className="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm outline-none focus:ring-2 focus:ring-purple-500"
+                className="field flex-1"
               />
             </div>
 
