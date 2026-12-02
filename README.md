@@ -2,20 +2,39 @@
 
 A local, AI-powered video clipping platform that automatically discovers interesting moments in long-form videos and converts them into short-form clips.
 
-## ▶️ Quick start (current, tested 2026-12-01)
+## ▶️ Quick start (current, tested 2026-12-02)
 
 ```powershell
 & "D:\CLIP PLOTAI\ClipPilot AI\start.ps1"
 ```
 
-This opens the backend (port 8000) and the frontend (port 5173) in two windows, then opens http://localhost:5173.
+This runs ClipPilot as **one process** at http://127.0.0.1:8000. The backend serves the built app, and the script rebuilds the frontend automatically when its source has changed.
 
-To start them by hand instead:
+For development (backend plus the Vite dev server with hot reload, at http://localhost:5173):
+
+```powershell
+& "D:\CLIP PLOTAI\ClipPilot AI\start.ps1" -Dev
+```
+
+To start the backend by hand:
 
 ```powershell
 cd "D:\CLIP PLOTAI\ClipPilot AI\backend"; .\venv\Scripts\python.exe -m uvicorn app.main:app --port 8000
-cd "D:\CLIP PLOTAI\ClipPilot AI\frontend"; npm run dev
 ```
+
+Tests (run from `backend`). Don't run the unit tests while an analysis or export is in progress.
+
+```powershell
+.\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+```
+
+The end-to-end test needs the backend running and a video with speech:
+
+```powershell
+.\venv\Scripts\python.exe tests\e2e_api.py "D:\CLIP PLOTAI\ClipPilotData\test_media\talk_h264.mp4"
+```
+
+- After an upload, ClipPilot shows a **Ready to analyse** screen. AI analysis only starts when you press **Start AI Analysis**.
 
 - Use `python.exe -m uvicorn`, not `uvicorn.exe`: the venv was created at an older folder path, so its `.exe` launchers are broken.
 - Paths are configured in `.env` (see `.env.example`). By default, data lives in `..\ClipPilotData` (uploads, temp, exports, models).

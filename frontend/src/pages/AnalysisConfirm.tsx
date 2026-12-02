@@ -117,14 +117,14 @@ export const AnalysisConfirm = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
-        <div className="lg:col-span-3 space-y-4">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+        <div className="space-y-4">
           {data.videos.map((v) => (
             <Preview key={v.id} v={v} />
           ))}
         </div>
 
-        <div className="lg:col-span-2 space-y-6">
+        <div className="space-y-6">
           <Card>
             <CardHeader>
               <CardTitle className="break-words">{data.title}</CardTitle>
@@ -136,13 +136,13 @@ export const AnalysisConfirm = () => {
               <dl className="space-y-3 text-sm">
                 <div className="flex items-center gap-3">
                   <Film className="w-4 h-4 text-slate-500" />
-                  <dt className="text-slate-400 w-24">Duration</dt>
+                  <dt className="text-slate-400 w-28 shrink-0">Duration</dt>
                   <dd className="text-slate-100">{formatTime(data.total_duration)}</dd>
                 </div>
                 {data.videos.map((v) => (
                   <div key={v.id} className="flex items-start gap-3">
                     <span className="w-4" />
-                    <dt className="text-slate-400 w-24">File</dt>
+                    <dt className="text-slate-400 w-28 shrink-0">File</dt>
                     <dd className="text-slate-300 text-xs break-all">
                       {v.filename} · {v.width && v.height ? `${v.width}×${v.height} · ` : ""}
                       {formatBytes(v.file_size)}
@@ -152,7 +152,7 @@ export const AnalysisConfirm = () => {
                 {data.source && (
                   <div className="flex items-start gap-3">
                     <Link2 className="w-4 h-4 text-slate-500 mt-0.5" />
-                    <dt className="text-slate-400 w-24">Source</dt>
+                    <dt className="text-slate-400 w-28 shrink-0">Source</dt>
                     <dd className="text-xs break-all">
                       <a href={data.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:text-purple-300 underline">
                         {data.source.title || data.source.url}
@@ -162,7 +162,7 @@ export const AnalysisConfirm = () => {
                 )}
                 <div className="flex items-start gap-3">
                   <Clock className="w-4 h-4 text-slate-500 mt-0.5" />
-                  <dt className="text-slate-400 w-24">Estimated time</dt>
+                  <dt className="text-slate-400 w-28 shrink-0">Estimated time</dt>
                   <dd>
                     <span className="text-slate-100">{approx(est.seconds)}</span>
                     <span className="text-slate-500 text-xs"> (likely {range(est.low, est.high)})</span>
