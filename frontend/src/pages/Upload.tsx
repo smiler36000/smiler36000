@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
-import { Upload as UploadIcon, File, Trash2 as Trash, AlertCircle, ChevronRight } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar, Toggle } from "../components/ui"
+import { Upload as UploadIcon, File, Trash2 as Trash, AlertCircle, ChevronRight, Link2, HardDrive } from "lucide-react"
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar, Toggle, Tabs } from "../components/ui"
+import { YouTubeSource, type ConfirmedSource } from "../components/YouTubeSource"
 import { api, errorMessage, formatBytes, type Project } from "../api"
 
 const EXTENSIONS = [".mp4", ".mov", ".mkv", ".webm"]
@@ -17,6 +18,10 @@ export const Upload = () => {
   const [error, setError] = useState<string | null>(null)
   const [projects, setProjects] = useState<Project[]>([])
   const [autoAnalyse, setAutoAnalyse] = useState(true)
+  // "file": plain PC upload (unchanged). "youtube": same upload, plus the
+  // YouTube link saved as the project's source. Nothing is downloaded.
+  const [mode, setMode] = useState<"file" | "youtube">("file")
+  const [source, setSource] = useState<ConfirmedSource | null>(null)
 
   useEffect(() => {
     api.listProjects().then(setProjects).catch((err) => setError(errorMessage(err)))
@@ -42,10 +47,21 @@ export const Upload = () => {
     setProgress(0)
     setStage("uploading")
     try {
-      const result = await api.upload(file, projectId, (pct) => {
-        setProgress(pct)
-        if (pct >= 100) setStage("checking")
-      })
+      const src = mode === "youtube" && source ? { url: source.url, title: source.title } : undefined
+      const result = await api.upload(
+        file,
+        projectId,
+        (pct) => {
+          setProgress(pct)
+          if (pct >= 100) setStage("checking")
+        },
+        src,
+      )
+      if (!result.has_audio) {
+        // No speech to transcribe: don't start an analysis that can only fail
+        navigate(`/clip-finder?project=${result.project_id}&notice=no_audio`)
+        return
+      }
       if (autoAnalyse) {
         setStage("starting")
         await api.startProcessing(result.project_id)
@@ -58,6 +74,8 @@ export const Upload = () => {
   }
 
   const busy = stage !== "idle"
+  const youtube = mode === "youtube"
+  const canPickFile = !youtube || source !== null
   const stageText = {
     idle: "",
     uploading: `Uploading… ${progress}%`,
@@ -88,18 +106,46 @@ export const Upload = () => {
           </div>
         )}
 
+        <div className="mb-6 inline-block">
+          <Tabs
+            items={[
+              { id: "file", label: "Upload file", icon: <HardDrive className="w-4 h-4 inline" /> },
+              { id: "youtube", label: "From YouTube", icon: <Link2 className="w-4 h-4 inline" /> },
+            ]}
+            active={mode}
+            onChange={(id) => !busy && setMode(id as "file" | "youtube")}
+          />
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2">
-            <Card>
+          <div className="lg:col-span-2 space-y-6">
+            {youtube && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Step 1 – 2: Paste the link and get your file</CardTitle>
+                  <CardDescription>Saved as the project's source. ClipPilot does not download from YouTube.</CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <YouTubeSource value={source} onChange={setSource} disabled={busy} />
+                </CardContent>
+              </Card>
+            )}
+            <Card className={canPickFile ? "" : "opacity-50 pointer-events-none"}>
               <CardHeader>
-                <CardTitle>Select Video</CardTitle>
-                <CardDescription>Drag and drop or click to select a video file</CardDescription>
+                <CardTitle>{youtube ? "Step 3: Select the video file you downloaded" : "Select Video"}</CardTitle>
+                <CardDescription>
+                  {youtube
+                    ? canPickFile
+                      ? "Choose the MP4 you saved from YouTube Studio or Google Takeout"
+                      : "Check a YouTube link first"
+                    : "Drag and drop or click to select a video file"}
+                </CardDescription>
               </CardHeader>
               <CardContent>
                 <div
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={handleDrop}
-                  onClick={() => !busy && fileInputRef.current?.click()}
+                  onClick={() => !busy && canPickFile && fileInputRef.current?.click()}
                   className="border-2 border-dashed border-slate-600 rounded-2xl p-8 text-center cursor-pointer hover:bg-slate-800/50 hover:border-purple-500/50 transition-colors"
                 >
                   <input
@@ -113,7 +159,7 @@ export const Upload = () => {
                     <div className="w-16 h-16 rounded-full bg-slate-800 border border-slate-600 flex items-center justify-center">
                       <UploadIcon className="w-8 h-8 text-purple-500" />
                     </div>
-                    <h3 className="text-lg font-semibold text-slate-100">Upload a video file</h3>
+                    <h3 className="text-lg font-semibold text-slate-100">{youtube ? "Select your downloaded video" : "Upload a video file"}</h3>
                     <p className="text-sm text-slate-400">Supports MP4, MOV, MKV, WebM (up to 2 GB)</p>
                   </div>
                 </div>
@@ -153,12 +199,18 @@ export const Upload = () => {
                 <Button
                   leftIcon={<UploadIcon className="w-4 h-4" />}
                   onClick={handleUpload}
-                  disabled={!file || busy}
+                  disabled={!file || busy || !canPickFile}
                   isLoading={busy}
                   className="w-full mt-2"
                 >
-                  {busy ? stageText : "Start Upload"}
+                  {busy ? stageText : youtube ? "Import selected file" : "Start Upload"}
                 </Button>
+                {youtube && source && (
+                  <p className="text-xs text-slate-500 mt-2 break-all">
+                    The project will record its source as {source.title ? `"${source.title}" – ` : ""}
+                    {source.url}. ClipPilot can't verify the file matches the link.
+                  </p>
+                )}
               </CardContent>
             </Card>
           </div>

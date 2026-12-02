@@ -33,6 +33,7 @@ export const ClipFinder = () => {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const projectId = searchParams.get("project") ? parseInt(searchParams.get("project")!) : null
+  const notice = searchParams.get("notice")
 
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [project, setProject] = useState<Project | null>(null)
@@ -87,6 +88,38 @@ export const ClipFinder = () => {
       const j = await api.startProcessing(id)
       if (id !== projectId) setSearchParams({ project: String(id) })
       setJob(j)
+    } catch (e) {
+      setError(errorMessage(e))
+    }
+  }
+
+  /** Re-analysis replaces only untouched suggestions; ask before doing it. */
+  const reanalyse = (id: number) => {
+    const replaced = clips.filter((c) => c.status === "pending" && !c.user_edited && !c.export_path).length
+    const kept = clips.length - replaced
+    const msg = [
+      "Re-analyse this video?",
+      "",
+      `• ${replaced} untouched suggestion(s) will be replaced with fresh ones.`,
+      `• ${kept} clip(s) you approved, rejected, edited or exported will be kept, and new suggestions won't overlap them.`,
+      "",
+      "Transcription runs again and takes a few minutes for long videos.",
+    ].join("\n")
+    if (confirm(msg)) startAnalysis(id)
+  }
+
+  /** Add, change or remove the project's YouTube source link (reference only). */
+  const editSource = async () => {
+    if (!project) return
+    const current = project.source?.url ?? ""
+    const input = prompt(
+      "YouTube link for this project (reference only; nothing is downloaded).\nLeave empty to remove it.",
+      current,
+    )
+    if (input === null || input.trim() === current) return
+    try {
+      const updated = await api.updateProject(project.id, { source_url: input.trim() || null })
+      setProject(updated)
     } catch (e) {
       setError(errorMessage(e))
     }
@@ -193,13 +226,30 @@ export const ClipFinder = () => {
           <p className="text-slate-400 mt-1">
             {project?.video ? `${project.video.filename} · ${formatTime(project.video.duration)}` : "No video"}
           </p>
+          {project && (
+            <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
+              {project.source ? (
+                <>
+                  <span>Source: YouTube</span>
+                  <a href={project.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:text-purple-300 underline break-all">
+                    {project.source.title || project.source.url}
+                  </a>
+                </>
+              ) : (
+                <span>No source link</span>
+              )}
+              <button onClick={editSource} className="text-slate-400 hover:text-white underline">
+                {project.source ? "Edit" : "Add YouTube link"}
+              </button>
+            </p>
+          )}
         </div>
         <div className="flex gap-3">
           <Button leftIcon={<ArrowLeft className="w-4 h-4" />} onClick={() => setSearchParams({})} variant="outline">
             All projects
           </Button>
           {project && !running && (
-            <Button leftIcon={clips.length ? <RefreshCw className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />} onClick={() => startAnalysis(project.id)}>
+            <Button leftIcon={clips.length ? <RefreshCw className="w-4 h-4" /> : <Sparkles className="w-4 h-4" />} onClick={() => (clips.length ? reanalyse(project.id) : startAnalysis(project.id))}>
               {clips.length ? "Re-analyse" : "Find Clips"}
             </Button>
           )}
@@ -207,6 +257,16 @@ export const ClipFinder = () => {
       </div>
 
       {errorBox}
+
+      {notice === "no_audio" && (
+        <div className="mb-6 p-4 rounded-xl border border-amber-500/30 bg-amber-900/20 text-sm text-amber-200 flex gap-3">
+          <AlertCircle className="w-5 h-5 shrink-0" />
+          <span>
+            The video was saved, but it has <b>no audio track</b>, so there's no speech to transcribe and analysis wasn't started.
+            Upload a version of the video that includes sound.
+          </span>
+        </div>
+      )}
 
       {project?.video && (
         <div className="mb-6 max-w-3xl">

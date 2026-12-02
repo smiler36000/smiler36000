@@ -15,7 +15,7 @@ import {
   StatusBadge,
   SkeletonText,
 } from "../components/ui"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type Clip, type ExportStatus, type Project, type Quality } from "../api"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type Clip, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -41,6 +41,7 @@ export const ClipEditor = () => {
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [exp, setExp] = useState<ExportStatus | null>(null)
+  const [files, setFiles] = useState<ExportFile[]>([])
   const videoRef = useRef<HTMLVideoElement>(null)
   const stopAt = useRef<number | null>(null)
 
@@ -59,6 +60,7 @@ export const ClipEditor = () => {
         setSubtitles(s.burn_subtitles)
         setQuality(s.video_quality)
         if (last.status !== "not_started") setExp(last)
+        setFiles(await api.listExports(clipId))
       } catch (e) {
         setError(errorMessage(e))
       }
@@ -71,11 +73,14 @@ export const ClipEditor = () => {
     if (!runningExport) return
     return poll(
       () => api.exportStatus(runningExport),
-      setExp,
+      (s) => {
+        setExp(s)
+        if (s.status === "completed") api.listExports(clipId).then(setFiles).catch(() => undefined)
+      },
       (s) => s.status !== "pending" && s.status !== "processing",
       (e) => setError(errorMessage(e)),
     )
-  }, [runningExport])
+  }, [runningExport, clipId])
 
   const dirty = clip != null && (title !== (clip.title || "") || start !== clip.start_time || end !== clip.end_time)
 
@@ -318,30 +323,43 @@ export const ClipEditor = () => {
             </CardContent>
           </Card>
 
-          {exp && (
+          {(exp || files.length > 0) && (
             <Card>
               <CardHeader>
-                <CardTitle>Export</CardTitle>
+                <CardTitle>Exports</CardTitle>
+                <CardDescription>Every format you've exported for this clip</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="flex items-center gap-2 mb-3">
-                  <StatusBadge status={exp.status} />
-                </div>
-                {exporting && <ProgressBar value={exp.progress} />}
-                {exp.status === "completed" && (
-                  <>
-                    <p className="text-xs text-slate-400 break-all flex gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                      {exp.export_path}
-                    </p>
-                    <a href={api.downloadUrl(exp.export_id)} className="inline-flex mt-3">
-                      <Button leftIcon={<Download className="w-4 h-4" />} size="sm">
-                        Download MP4
-                      </Button>
-                    </a>
-                  </>
+                {exp && exp.status !== "completed" && (
+                  <div className="mb-4">
+                    <div className="flex items-center gap-2 mb-2">
+                      <StatusBadge status={exp.status} />
+                      {exporting && <span className="text-xs text-slate-400">{exp.message}</span>}
+                    </div>
+                    {exporting && <ProgressBar value={exp.progress} />}
+                    {exp.status === "failed" && <p className="text-xs text-red-400 break-words">{exp.message}</p>}
+                  </div>
                 )}
-                {exp.status === "failed" && <p className="text-xs text-red-400 break-words">{exp.message}</p>}
+                <div className="space-y-3">
+                  {files.map((f) => (
+                    <div key={f.export_id} className="flex items-center gap-3">
+                      <CheckCircle2 className={"w-4 h-4 shrink-0 " + (f.file_exists ? "text-emerald-400" : "text-slate-600")} />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-sm text-slate-200">{f.aspect_ratio ?? "MP4"}</p>
+                        <p className="text-[11px] text-slate-500 break-all" title={f.export_path ?? ""}>
+                          {f.file_exists ? `${f.file_name} · ${formatBytes(f.file_size ?? 0)}` : "File was moved or deleted"}
+                        </p>
+                      </div>
+                      {f.file_exists && (
+                        <a href={api.downloadUrl(f.export_id)}>
+                          <Button leftIcon={<Download className="w-4 h-4" />} size="sm" variant="outline">
+                            Download
+                          </Button>
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </CardContent>
             </Card>
           )}

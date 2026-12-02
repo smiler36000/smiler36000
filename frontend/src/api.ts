@@ -31,8 +31,16 @@ export interface Project {
   clip_count: number
   total_duration: number
   latest_job: Pick<JobStatus, "job_id" | "status" | "progress" | "message"> | null
+  source: ProjectSource | null
   videos?: VideoInfo[]
   video?: VideoInfo | null
+}
+
+export interface ProjectSource {
+  type: string
+  url: string
+  video_id: string
+  title: string | null
 }
 
 export interface Clip {
@@ -46,6 +54,7 @@ export interface Clip {
   score: number
   status: ClipStatus
   export_path: string | null
+  user_edited: boolean
   created_at: string
   text: string
   breakdown?: Record<string, number> | null
@@ -60,6 +69,34 @@ export interface ExportStatus {
   export_path: string | null
   message: string | null
   completed_at?: string | null
+}
+
+export interface ExportFile extends ExportStatus {
+  aspect_ratio: AspectRatio | null
+  file_name: string
+  file_exists: boolean
+  file_size: number | null
+  clip_title: string | null
+  project_id: number | null
+}
+
+export interface YouTubeMetadata {
+  status: "ok" | "private_or_restricted" | "not_found" | "unavailable"
+  title: string | null
+  author_name: string | null
+  author_url: string | null
+  message: string | null
+}
+
+export interface YouTubeValidation {
+  valid: boolean
+  error?: string
+  video_id?: string
+  canonical_url?: string
+  is_short?: boolean
+  playlist_ignored?: boolean
+  metadata?: YouTubeMetadata | null
+  links?: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
 }
 
 export interface Settings {
@@ -81,6 +118,8 @@ export interface UploadResult {
   duration: number
   project_id: number
   project_name: string
+  has_audio: boolean
+  source_url: string | null
 }
 
 export class ApiError extends Error {
@@ -126,14 +165,23 @@ export const api = {
 
   listProjects: () => request<Project[]>("/api/projects"),
   getProject: (id: number) => request<Project>(`/api/projects/${id}`),
+  updateProject: (id: number, changes: { name?: string; source_url?: string | null; source_title?: string | null }) =>
+    request<Project>(`/api/projects/${id}`, json("PATCH", changes)),
   deleteProject: (id: number) => request<{ message: string }>(`/api/projects/${id}`, { method: "DELETE" }),
 
   /** Upload with progress (fetch can't report upload progress). */
-  upload: (file: File, projectId: number | null, onProgress?: (pct: number) => void) =>
+  upload: (
+    file: File,
+    projectId: number | null,
+    onProgress?: (pct: number) => void,
+    source?: { url: string; title?: string | null },
+  ) =>
     new Promise<UploadResult>((resolve, reject) => {
       const form = new FormData()
-      form.append("file", file)
+      if (source?.url) form.append("source_url", source.url)
+      if (source?.title) form.append("source_title", source.title)
       if (projectId) form.append("project_id", String(projectId))
+      form.append("file", file)
       const xhr = new XMLHttpRequest()
       xhr.open("POST", "/api/upload")
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100))
@@ -170,9 +218,15 @@ export const api = {
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
   exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
   latestExport: (clipId: number) => request<ExportStatus>(`/api/exports/${clipId}`),
+  /** Every finished export file (all formats), newest first. */
+  listExports: (clipId?: number) => request<ExportFile[]>(`/api/exports${clipId != null ? `?clip_id=${clipId}` : ""}`),
   downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
 
   videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
+
+  /** Checks a YouTube link and looks up its public title. Never downloads anything. */
+  validateYoutube: (url: string, lookup = true) =>
+    request<YouTubeValidation>("/api/sources/youtube/validate", json("POST", { url, lookup })),
 
   getSettings: () => request<Settings>("/api/settings"),
   saveSettings: (changes: Partial<Settings>) => request<Settings>("/api/settings", json("PUT", changes)),
