@@ -17,6 +17,7 @@ from app.database import SessionLocal, Project, Video, ProcessingJob, Transcript
 from app.services.ai.clip_detection import detect_clips
 from app.services.ai.clip_detection.v2 import detect_v2
 from app.services.ai.coherence import get_coherence_scorer
+from app.services.ai.metadata import generate_offline
 from app.services.ai.transcription.service import audio_envelope_for_video
 from app.services.ai.transcription.service import transcribe_video, TranscriptionCancelled
 from app.services.video.service import probe_video, export_clip
@@ -163,17 +164,23 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                 found = detect_clips(result["segments"], config, exclude=exclude, limit=limit)
             kept_total += len(kept)
 
+            video_text = " ".join(s.get("text", "") for s in result.get("segments") or [])
             for c in found:
+                # Offline titles/description/hashtags (milliseconds); the best
+                # hook title replaces the plain first-sentence title.
+                meta = generate_offline(c["text"], video_text)
+                meta["generated_at"] = utcnow().isoformat()
                 db.add(Clip(
                     project_id=project.id,
                     video_id=video.id,
                     start_time=c["start_time"],
                     end_time=c["end_time"],
                     duration=c["duration"],
-                    title=c["title"],
+                    title=(meta["titles"][0] if meta["titles"] else c["title"]),
                     score=c["score"],
                     status="pending",
                     score_details=c.get("details"),
+                    social_metadata=meta,
                 ))
             all_clips.extend(found)
 
@@ -325,5 +332,8 @@ def clean_leftover_files() -> list:
 
 
 def register_jobs() -> None:
+    from app.services.ai.llm import run_metadata_job
+
     job_manager.register("process", run_processing_job)
     job_manager.register("export", run_export_job)
+    job_manager.register("metadata_ai", run_metadata_job)   # optional local AI; same single worker

@@ -16,6 +16,7 @@ import {
   SkeletonText,
 } from "../components/ui"
 import { CaptionsPanel } from "../components/CaptionsPanel"
+import { MetadataPanel } from "../components/MetadataPanel"
 import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, formatBytes } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
@@ -459,6 +460,8 @@ export const ClipEditor = () => {
               </select>
             </CardContent>
           </Card>
+
+          <MetadataPanel clipId={clip.id} onUseTitle={(t) => setTitle(t)} />
 
           <CaptionsPanel
             clipId={clip.id}

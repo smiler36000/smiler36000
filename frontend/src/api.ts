@@ -193,6 +193,26 @@ export interface CaptionWord {
   end: number
 }
 
+export interface ClipMetadata {
+  titles: string[]
+  description: string
+  hashtags: string[]
+  keywords?: string[]
+  method: "offline" | "ai"
+  generated_at?: string
+  edited?: boolean
+  ai_status?: "queued" | "running" | "done" | "failed"
+  ai_error?: string
+  ai_timing?: { load_seconds: number; total_seconds: number }
+}
+
+export interface ClipMetadataResponse {
+  clip_id: number
+  title: string | null
+  metadata: ClipMetadata | null
+  ai_available: boolean
+}
+
 export interface ClipCaptions {
   clip_id: number
   edited: boolean
@@ -365,6 +385,12 @@ export const api = {
   updateClip: (id: number, changes: Partial<Pick<Clip, "title" | "start_time" | "end_time" | "status">>) =>
     request<Clip>(`/api/clips/${id}`, json("PUT", changes)),
   deleteClip: (id: number) => request<{ message: string }>(`/api/clips/${id}`, { method: "DELETE" }),
+
+  getClipMetadata: (clipId: number) => request<ClipMetadataResponse>(`/api/clips/${clipId}/metadata`),
+  generateClipMetadata: (clipId: number, method: "offline" | "ai") =>
+    request<ClipMetadataResponse | { clip_id: number; queued: true; job: unknown }>(`/api/clips/${clipId}/metadata`, json("POST", { method })),
+  saveClipMetadata: (clipId: number, changes: { description?: string; hashtags?: string[] }) =>
+    request<ClipMetadataResponse>(`/api/clips/${clipId}/metadata`, json("PUT", changes)),
 
   getCaptions: (clipId: number) => request<ClipCaptions>(`/api/clips/${clipId}/captions`),
   saveCaptionWords: (clipId: number, words: CaptionWord[]) => request<ClipCaptions>(`/api/clips/${clipId}/captions`, json("PUT", { words })),

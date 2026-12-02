@@ -428,3 +428,72 @@ def tighten_preview(clip_id: int, max_pause: float = 0.6, remove_pauses: bool = 
                              envelope=(t.audio_features if t else None))
     stats["audio_checked"] = bool(t and t.audio_features)
     return stats
+
+
+# ---------------------------------------------------------------- titles, descriptions, hashtags
+
+class MetadataRequest(BaseModel):
+    method: Literal["offline", "ai"] = "offline"
+
+
+class MetadataUpdate(BaseModel):
+    description: Optional[str] = None
+    hashtags: Optional[list[str]] = None
+
+
+def _video_text(db: Session, clip: Clip) -> str:
+    from app.services.captions import transcript_for
+    t = transcript_for(db, clip)
+    return (t.text or "") if t else ""
+
+
+@router.get("/{clip_id}/metadata")
+def get_metadata(clip_id: int, db: Session = Depends(get_db)):
+    clip = _get_clip(db, clip_id)
+    from app.services.ai import llm
+    return {"clip_id": clip.id, "title": clip.title, "metadata": clip.social_metadata, "ai_available": llm.available()}
+
+
+@router.post("/{clip_id}/metadata")
+def generate_metadata(clip_id: int, body: MetadataRequest, db: Session = Depends(get_db)):
+    """Generate suggestions. Offline: instant. AI: queued on the worker
+    (never at the same time as transcription); poll GET .../metadata."""
+    from datetime import datetime, timezone
+    from app.services.ai.metadata import generate_offline
+    from app.services.ai import llm
+
+    clip = _get_clip(db, clip_id)
+    words, _s, _e = caption_words_for(db, clip)
+    text = " ".join(w["word"] for w in words_in_clip(words, clip.start_time, clip.end_time))
+    if not text.strip():
+        raise HTTPException(status_code=400, detail="No speech in this clip")
+    if body.method == "ai":
+        if not llm.available():
+            raise HTTPException(status_code=409, detail="The local AI model isn't installed (Settings shows how).")
+        job = llm.queue_metadata_job(db, clip.id)
+        return {"clip_id": clip.id, "queued": True, "job": job}
+    meta = generate_offline(text, _video_text(db, clip))
+    meta["generated_at"] = datetime.now(timezone.utc).isoformat()
+    clip.social_metadata = meta
+    db.commit()
+    return get_metadata(clip_id, db)
+
+
+@router.put("/{clip_id}/metadata")
+def save_metadata(clip_id: int, body: MetadataUpdate, db: Session = Depends(get_db)):
+    """Save the user's edited description / hashtags."""
+    clip = _get_clip(db, clip_id)
+    meta = dict(clip.social_metadata or {})
+    if body.description is not None:
+        meta["description"] = body.description.strip()[:2000]
+    if body.hashtags is not None:
+        tags = []
+        for t in body.hashtags:
+            t = "#" + "".join(ch for ch in t if ch.isalnum() or ch == "_")
+            if len(t) > 1 and t.lower() not in (x.lower() for x in tags):
+                tags.append(t[:40])
+        meta["hashtags"] = tags[:15]
+    meta["edited"] = True
+    clip.social_metadata = meta
+    db.commit()
+    return get_metadata(clip_id, db)

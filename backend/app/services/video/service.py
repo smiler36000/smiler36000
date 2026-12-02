@@ -595,6 +595,18 @@ def export_clip(
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
                     reframe=reframe, segments=keep, normalize_audio=normalize_audio)
 
+        meta = clip.social_metadata or {}
+        if meta.get("description") or meta.get("hashtags"):
+            txt_path = os.path.splitext(output_path)[0] + ".txt"
+            tmp_txt = _temp_output(txt_path)
+            with open(tmp_txt, "w", encoding="utf-8") as f:
+                f.write((clip.title or "") + "\n\n")
+                if meta.get("description"):
+                    f.write(meta["description"] + "\n\n")
+                if meta.get("hashtags"):
+                    f.write(" ".join(meta["hashtags"]) + "\n")
+            _finish_output(tmp_txt, txt_path)
+
         if save_srt:
             cues = caption_cues(out_words, 0.0, out_len)
             if cues:
