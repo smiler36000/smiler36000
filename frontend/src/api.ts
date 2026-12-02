@@ -39,7 +39,7 @@ export interface Project {
 export interface ProjectSource {
   type: string
   url: string
-  video_id: string
+  video_id: string | null
   title: string | null
 }
 
@@ -348,6 +348,32 @@ export interface BatchExportItem extends ExportStatus {
   clip_title: string | null
 }
 
+export interface UrlCheck {
+  ok: boolean
+  error?: string
+  url?: string
+  host?: string
+  kind?: "licensed" | "own"
+  site?: string | null
+  needs_permission?: boolean
+  licensed_sites?: string[]
+}
+
+export interface UrlImportStatus {
+  import_id: number
+  url: string
+  host: string
+  kind: "licensed" | "own"
+  site: string | null
+  status: "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
+  progress: number
+  bytes_done: number
+  bytes_total: number | null
+  file_name: string | null
+  message: string | null
+  project_id: number | null
+}
+
 export interface UploadResult {
   id: number
   filename: string
@@ -521,6 +547,13 @@ export const api = {
   downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
 
   videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
+
+  /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
+  checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
+  importUrl: (url: string, permission_confirmed: boolean) =>
+    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed })),
+  urlImportStatus: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}`),
+  cancelUrlImport: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}/cancel`, { method: "POST" }),
 
   /** Checks a YouTube link and looks up its public title. Never downloads anything. */
   validateYoutube: (url: string, lookup = true) =>

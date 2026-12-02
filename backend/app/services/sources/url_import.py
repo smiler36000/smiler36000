@@ -102,6 +102,8 @@ def normalise_host(raw: Optional[str]) -> str:
     except UnicodeError:
         raise UrlImportError("The host name isn't valid")
     labels = host.split(".")
+    if labels[-1] in LOCAL_SUFFIXES or host in LOCAL_SUFFIXES:
+        raise UrlImportError("Links to local or private network addresses aren't accepted")
     if len(labels) < 2 or any(not lab or len(lab) > 63 for lab in labels) or len(host) > 253:
         raise UrlImportError("The host name isn't valid")
     if not all(re.fullmatch(r"[a-z0-9-]+", lab) and not lab.startswith("-") and not lab.endswith("-")
@@ -244,13 +246,16 @@ def open_video(url: str, allow_own: bool, resolver: Callable = socket.getaddrinf
             continue
         if resp.status == 200:
             return resp, conn, current, {**first, "final_host": info["host"], "redirects": hops}
+        retry_after = (resp.getheader("Retry-After") or "").strip()
         conn.close()
         if resp.status in (401, 403):
             raise UrlImportError("The site refused the download (it may need a login, which ClipPilot doesn't do)")
         if resp.status == 404:
             raise UrlImportError("The site says this file doesn't exist (404)")
         if resp.status == 429:
-            raise UrlImportError("The site is limiting downloads right now (429). Try again later.")
+            wait = f" It asks to wait {retry_after} seconds." if retry_after.isdigit() else ""
+            raise UrlImportError(f"The site is limiting downloads right now (429).{wait} Try again later; "
+                                 "ClipPilot doesn't try to get around a site's limits.")
         raise UrlImportError(f"The site answered with an error ({resp.status})")
     raise UrlImportError("Too many redirects")
 

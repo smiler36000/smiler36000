@@ -207,7 +207,7 @@ export const ClipFinder = () => {
             <p className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-2">
               {project.source ? (
                 <>
-                  <span>Source: YouTube</span>
+                  <span>{project.source.type === "url" ? "Imported from" : "Source: YouTube"}</span>
                   <a href={project.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:text-purple-300 underline break-all">
                     {project.source.title || project.source.url}
                   </a>
@@ -215,9 +215,11 @@ export const ClipFinder = () => {
               ) : (
                 <span>No source link</span>
               )}
-              <button onClick={editSource} className="text-slate-400 hover:text-white underline">
-                {project.source ? "Edit" : "Add YouTube link"}
-              </button>
+              {project.source?.type !== "url" && (
+                <button onClick={editSource} className="text-slate-400 hover:text-white underline">
+                  {project.source ? "Edit" : "Add YouTube link"}
+                </button>
+              )}
             </p>
           )}
         </div>

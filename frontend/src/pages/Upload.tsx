@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
-import { Upload as UploadIcon, File, Trash2 as Trash, AlertCircle, ChevronRight, Link2, HardDrive } from "lucide-react"
+import { Upload as UploadIcon, File, Trash2 as Trash, AlertCircle, ChevronRight, Link2, HardDrive, Globe } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar, Tabs } from "../components/ui"
 import { YouTubeSource, type ConfirmedSource } from "../components/YouTubeSource"
+import { UrlImport } from "../components/UrlImport"
 import { api, errorMessage, formatBytes, type Project } from "../api"
 
 const EXTENSIONS = [".mp4", ".mov", ".mkv", ".webm"]
@@ -19,7 +20,7 @@ export const Upload = () => {
   const [projects, setProjects] = useState<Project[]>([])
   // "file": plain PC upload (unchanged). "youtube": same upload, plus the
   // YouTube link saved as the project's source. Nothing is downloaded.
-  const [mode, setMode] = useState<"file" | "youtube">("file")
+  const [mode, setMode] = useState<"file" | "youtube" | "link">("file")
   const [source, setSource] = useState<ConfirmedSource | null>(null)
 
   useEffect(() => {
@@ -103,12 +104,16 @@ export const Upload = () => {
             items={[
               { id: "file", label: "Upload file", icon: <HardDrive className="w-4 h-4 inline" /> },
               { id: "youtube", label: "From YouTube", icon: <Link2 className="w-4 h-4 inline" /> },
+              { id: "link", label: "From a link", icon: <Globe className="w-4 h-4 inline" /> },
             ]}
             active={mode}
-            onChange={(id) => !busy && setMode(id as "file" | "youtube")}
+            onChange={(id) => !busy && setMode(id as "file" | "youtube" | "link")}
           />
         </div>
 
+        {mode === "link" ? (
+          <UrlImport />
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             {youtube && (
@@ -240,6 +245,7 @@ export const Upload = () => {
             </Card>
           </div>
         </div>
+        )}
       </div>
     </div>
   )

@@ -156,7 +156,7 @@ export const Dashboard = () => {
                                 className="flex items-center gap-1 text-purple-400 hover:text-purple-300"
                               >
                                 <Link2 className="w-3 h-3" />
-                                YouTube source
+                                {project.source.type === "url" ? "Link source" : "YouTube source"}
                               </a>
                             )}
                           </div>
