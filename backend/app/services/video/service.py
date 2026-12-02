@@ -309,6 +309,67 @@ def _crop_scale_filter(aspect: str, out_w: int, out_h: int) -> str:
     )
 
 
+def _crop_box(src_w: int, src_h: int, num: int, den: int, zoom: float = 1.0) -> tuple:
+    """Largest crop of aspect num:den inside the source (optionally zoomed in), even sizes."""
+    cw = min(src_w, src_h * num / den) / zoom
+    ch = min(src_h, src_w * den / num) / zoom
+    return int(cw) // 2 * 2, int(ch) // 2 * 2
+
+
+def _reframe_graph(aspect: str, out_w: int, out_h: int, reframe: Optional[dict], work_dir: Optional[str]):
+    """Filter graph from [0:v] to [base] for the chosen reframing.
+
+    reframe = None / {"mode": "center"}           centre crop (original behaviour)
+              {"mode": "follow", "path": [(t, cx)], "src": (w, h)}
+              {"mode": "split", "left": (cx, cy), "right": (cx, cy), "src": (w, h)}   9:16 only
+    Returns (graph, files_to_delete)."""
+    mode = (reframe or {}).get("mode", "center")
+    if mode == "center" or not reframe.get("src"):
+        return f"[0:v]{_crop_scale_filter(aspect, out_w, out_h)}[base]", []
+    src_w, src_h = reframe["src"]
+    num, den = (int(x) for x in aspect.split(":"))
+
+    if mode == "split":
+        # Two stacked halves, each centred on one person (top = left person)
+        half_h = out_h // 2
+        cw, ch = _crop_box(src_w, src_h, out_w, half_h, zoom=1.15)
+        parts = []
+        for (cx, cy) in (reframe["left"], reframe["right"]):
+            x = int(min(max(cx * src_w - cw / 2, 0), src_w - cw))
+            y = int(min(max(cy * src_h - ch * 0.45, 0), src_h - ch))
+            parts.append(f"crop={cw}:{ch}:{x}:{y},scale={out_w}:{half_h}:flags=lanczos,setsar=1")
+        return (f"[0:v]split=2[t][b];[t]{parts[0]}[top];[b]{parts[1]}[bot];"
+                f"[top][bot]vstack=inputs=2[base]"), []
+
+    # follow: crop x changes every output frame (sendcmd), y centred
+    cw, ch = _crop_box(src_w, src_h, num, den)
+    y = (src_h - ch) // 2
+    path = reframe.get("path") or [(0.0, 0.5)]
+    fps = 30.0
+    duration = reframe.get("duration") or (path[-1][0] + 1.0)
+    lines, k = [], 0
+    n_frames = int(duration * fps) + 2
+    for i in range(n_frames):
+        t = i / fps
+        while k + 1 < len(path) and path[k + 1][0] <= t:
+            k += 1
+        if k + 1 < len(path) and path[k + 1][0] > path[k][0]:
+            t0, x0 = path[k]
+            t1, x1 = path[k + 1]
+            cx = x0 + (x1 - x0) * max(0.0, min(1.0, (t - t0) / (t1 - t0)))
+        else:
+            cx = path[k][1]
+        x = int(min(max(cx * src_w - cw / 2, 0), src_w - cw))
+        lines.append(f"{t:.3f} crop@rf x {x};")
+    cmd_name = f"reframe_{uuid.uuid4().hex}.cmd"
+    with open(os.path.join(work_dir, cmd_name), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    x0 = int(min(max(path[0][1] * src_w - cw / 2, 0), src_w - cw))
+    graph = (f"[0:v]sendcmd=f={cmd_name},crop@rf=w={cw}:h={ch}:x={x0}:y={y},"
+             f"scale={out_w}:{out_h}:flags=lanczos,setsar=1[base]")
+    return graph, [os.path.join(work_dir, cmd_name)]
+
+
 def render_clip(
     video_path: str,
     start: float,
@@ -319,15 +380,19 @@ def render_clip(
     ass_text: Optional[str] = None,
     work_dir: Optional[str] = None,
     timeout: int = 1800,
+    reframe: Optional[dict] = None,
 ) -> str:
-    """Frame-accurate render of [start, end]: crop to aspect, scale,
-    optionally burn captions, encode H.264 (or best available) + AAC."""
+    """Frame-accurate render of [start, end]: crop to aspect (centre, follow
+    a face, or two-person split), scale, optionally burn captions, encode
+    H.264 (or best available) + AAC."""
     if end <= start:
         raise ValueError("end must be greater than start")
     out_w, out_h = ASPECT_SIZES[aspect]
     enc = detect_encoder()
+    work_dir = work_dir or str(TEMP_DIR)
 
-    vf = _crop_scale_filter(aspect, out_w, out_h)
+    graph, temp_files = _reframe_graph(aspect, out_w, out_h, reframe, work_dir)
+    tail = []
     ass_name = None
     if ass_text:
         # Run FFmpeg inside work_dir and refer to the .ass file by a plain
@@ -336,15 +401,17 @@ def render_clip(
         ass_name = f"subs_{uuid.uuid4().hex}.ass"
         with open(os.path.join(work_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(ass_text)
-        vf += f",subtitles={ass_name}"
-    vf += ",format=yuv420p" if enc in ("libx264", "mpeg4") else ",format=nv12"
+        temp_files.append(os.path.join(work_dir, ass_name))
+        tail.append(f"subtitles={ass_name}")
+    tail.append("format=yuv420p" if enc in ("libx264", "mpeg4") else "format=nv12")
+    graph += f";[base]{','.join(tail)}[v]"
 
     tmp = _temp_output(output_path)
     args = [
         "-ss", f"{start:.3f}", "-i", os.path.abspath(video_path),
         "-t", f"{end - start:.3f}",
-        "-map", "0:v:0", "-map", "0:a:0?",
-        "-vf", vf,
+        "-filter_complex", graph,
+        "-map", "[v]", "-map", "0:a:0?",
         "-filter_threads", "2",
         *_encoder_args(enc, quality, out_h),
         "-r", "30",
@@ -358,9 +425,9 @@ def render_clip(
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
-        if ass_name:
+        for f in temp_files:
             try:
-                os.remove(os.path.join(work_dir, ass_name))
+                os.remove(f)
             except OSError:
                 pass
     return output_path
@@ -378,6 +445,7 @@ def export_clip(
     quality: str = "medium",
     caption_options: Optional[dict] = None,
     save_srt: bool = True,
+    reframe_mode: str = "center",
 ) -> str:
     """Render a clip from the database into EXPORTS_DIR. Returns the path.
 
@@ -407,8 +475,12 @@ def export_clip(
         EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}.mp4"
         output_path = str(EXPORTS_DIR / name)
+        from app.services.reframing import plan as plan_reframe
+
+        reframe, _info = plan_reframe(db, clip, video, aspect, reframe_mode)
         render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
-                    aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR))
+                    aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
+                    reframe=reframe)
 
         if save_srt:
             cues = caption_cues(words, clip.start_time, clip.end_time)

@@ -13,7 +13,7 @@ crop to 9:16 / 1:1 / 16:9, optional word-timed captions, H.264 + AAC.
 
 import os
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Depends
 from fastapi.responses import FileResponse
@@ -102,6 +102,8 @@ class ExportRequest(BaseModel):
     # Caption style options (style, position, size, uppercase,
     # highlight_keywords, words_per_line, text_color, accent_color)
     captions: Optional[dict] = None
+    # Framing: auto (follow faces if found), center, follow, split (two people, 9:16)
+    reframe: Optional[Literal["auto", "center", "follow", "split"]] = None
 
 
 @router.get("/{export_id}/download")

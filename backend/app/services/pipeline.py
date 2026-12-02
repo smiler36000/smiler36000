@@ -231,6 +231,7 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             burn_subtitles=opts.get("burn_subtitles", defaults.burn_subtitles),
             quality=opts.get("video_quality") or defaults.video_quality,
             caption_options=opts.get("captions"),
+            reframe_mode=opts.get("reframe") or defaults.reframe_mode,
         )
 
         clip = db.get(Clip, export.clip_id)

@@ -42,6 +42,8 @@ class Settings(BaseModel):
     caption_size: Literal["small", "medium", "large"] = "medium"
     caption_uppercase: bool = False
     caption_keywords: bool = True
+    # Smart reframing default: auto = follow faces when found, else centre
+    reframe_mode: Literal["auto", "center", "follow", "split"] = "auto"
 
     @model_validator(mode="after")
     def _check_durations(self):
