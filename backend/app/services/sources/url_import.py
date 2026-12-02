@@ -43,7 +43,13 @@ CONNECT_TIMEOUT = 15
 READ_TIMEOUT = 60             # seconds without any data before giving up
 CHUNK = 1024 * 1024
 FREE_SPACE_MARGIN = 1024 ** 3  # keep at least 1 GB free on D:
-USER_AGENT = "ClipPilot/1.0 (local video importer)"
+import platform as _platform  # noqa: E402
+
+from app.config import CONTACT_URL  # noqa: E402
+
+# Format asked for by e.g. Wikimedia's User-Agent policy: name/version (contact) library/version
+USER_AGENT = (f"ClipPilot/1.0 ({CONTACT_URL + '; ' if CONTACT_URL else ''}local video importer) "
+              f"python-http.client/{_platform.python_version()}")
 
 LICENSED_SITES = {
     # host suffix: display name
