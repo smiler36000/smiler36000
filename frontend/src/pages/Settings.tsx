@@ -89,6 +89,14 @@ export const Settings = () => {
               ))}
             </div>
             <p className="text-xs text-slate-500 mt-3">On 8 GB of RAM, tiny or base is recommended.</p>
+            <div className="mt-4 pt-4 border-t border-slate-700">
+              <Toggle
+                label="Detect speakers by default (experimental)"
+                description="Who speaks when, for interviews and podcasts. Runs after transcription (about 0.2× the video length, ~200 MB RAM). You can switch it per video on the Ready-to-analyse screen."
+                checked={s.detect_speakers}
+                onChange={(v) => set("detect_speakers", v)}
+              />
+            </div>
           </CardContent>
         </Card>
 

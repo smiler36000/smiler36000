@@ -60,6 +60,8 @@ export interface Clip {
   breakdown?: Record<string, number> | null
   /** Plain-language reasons the clip was suggested (detection v2) */
   reasons?: string[]
+  /** speakers in the clip (only when speaker detection ran) */
+  speakers?: number | null
   warning?: string
 }
 
@@ -146,7 +148,22 @@ export interface AnalysisPreview {
   existing_clips: { total: number; replaceable: number; kept: number }
   length_presets: Record<LengthPreset, string>
   settings: { min_clip_duration: number; max_clip_duration: number; max_clips: number }
+  speakers: { available: boolean; default_on: boolean; done: boolean; found: number[]; extra_seconds: number }
 }
+
+export interface ClipSpeakers {
+  available: boolean
+  detected: boolean
+  count: number
+  video_speakers: number | null
+  shares: Record<string, number>
+  /** times relative to the clip start */
+  turns: { start: number; end: number; speaker: number }[]
+}
+
+/** Speaker 1 uses the caption text colour; these match the backend's SPEAKER_COLORS. */
+export const SPEAKER_COLORS = ["#E2E8F0", "#5CE1E6", "#FF9AD5", "#A3E36B", "#FFB25C", "#B9A6FF"]
+export const speakerColor = (s: number) => (s === 0 ? SPEAKER_COLORS[0] : SPEAKER_COLORS[1 + ((s - 1) % 5)])
 
 export interface HistoryItem {
   kind: "analysis" | "export"
@@ -185,6 +202,7 @@ export interface CaptionOptions {
   words_per_line: number | null
   text_color: string
   accent_color: string
+  speaker_colors?: boolean
 }
 
 export interface CaptionWord {
@@ -274,6 +292,7 @@ export interface Settings {
   export_resolution: Resolution
   export_fps: 30 | 60
   brand_kit_id: string | null
+  detect_speakers: boolean
   caption_styles?: Record<CaptionStyle, string>
   info?: Record<string, string>
 }
@@ -421,7 +440,10 @@ export const api = {
   analysisPreview: (projectId: number, retranscribe = false) =>
     request<AnalysisPreview>(`/api/process/preview/${projectId}${retranscribe ? "?retranscribe=true" : ""}`),
   /** Only called when the user presses "Start AI Analysis". */
-  startProcessing: (projectId: number, opts: { retranscribe?: boolean; length_preset?: LengthPreset | null } = {}) =>
+  startProcessing: (
+    projectId: number,
+    opts: { retranscribe?: boolean; length_preset?: LengthPreset | null; detect_speakers?: boolean; num_speakers?: number | null } = {},
+  ) =>
     request<JobStatus>(
       `/api/process/${projectId}`,
       json("POST", { retranscribe: !!opts.retranscribe, length_preset: opts.length_preset ?? null }),
@@ -465,6 +487,7 @@ export const api = {
   /** Analyses faces/scenes (cached per clip) and returns the planned framing. */
   reframeInfo: (clipId: number, aspect: AspectRatio, mode: ReframeMode) =>
     request<ReframeInfo>(`/api/clips/${clipId}/reframe?aspect=${encodeURIComponent(aspect)}&mode=${mode}`),
+  clipSpeakers: (clipId: number) => request<ClipSpeakers>(`/api/clips/${clipId}/speakers`),
   captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => `/api/clips/${clipId}/captions.${fmt}`,
 
   startExport: (clipId: number, opts: ExportOptions = {}) =>

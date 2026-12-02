@@ -1,7 +1,9 @@
 """Choose and prepare the reframing (crop) for a clip.
 
 Modes:
-  auto    follow the main face if faces are found in enough frames, else centre
+  auto    follow the main face if faces are found in enough frames, else centre;
+          9:16 only: two people side by side who BOTH talk a fair amount
+          (speaker detection, >= 20 % each) -> two-person stacked layout
   center  plain centre crop (original behaviour)
   follow  follow the main face (centre for scenes without faces)
   split   two people stacked (9:16 only, needs two people side by side for
@@ -22,6 +24,18 @@ logger = logging.getLogger(__name__)
 
 MODES = ("auto", "center", "follow", "split")
 AUTO_MIN_FACE_SHARE = 0.3
+AUTO_SPLIT_MIN_SHARE = 0.2      # each of two speakers talks at least this much
+
+
+def clip_speaker_shares(db, clip: Clip) -> Dict[int, float]:
+    """Talk share per speaker inside the clip ({} if speakers weren't detected)."""
+    from app.services.captions import transcript_for
+    from app.services.ai.speakers import talk_shares
+
+    t = transcript_for(db, clip)
+    if t is None or not t.speaker_segments:
+        return {}
+    return talk_shares(t.speaker_segments, clip.start_time, clip.end_time)
 
 
 def _crop_frac(aspect: str, src_w: int, src_h: int) -> float:
@@ -56,6 +70,14 @@ def plan(db, clip: Clip, video: Video, aspect: str, mode: str) -> Tuple[Optional
     info.update(rf.summary(a))
     crop_frac = _crop_frac(aspect, a.src_width, a.src_height)
     src = (a.src_width, a.src_height)
+
+    if mode == "auto" and aspect == "9:16":
+        shares = clip_speaker_shares(db, clip)
+        talkers = [k for k, v in shares.items() if v >= AUTO_SPLIT_MIN_SHARE]
+        if len(talkers) >= 2 and rf.two_person_positions(a):
+            info["note"] = ("Two people talking (speaker detection) and side by side on screen: "
+                            "using the two-person layout.")
+            mode = "split"
 
     if mode == "split":
         pos = rf.two_person_positions(a) if aspect == "9:16" else None

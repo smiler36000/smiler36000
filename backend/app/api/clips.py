@@ -55,6 +55,8 @@ def clip_to_dict(db: Session, c: Clip, detail: bool = False) -> dict:
         "user_edited": bool(c.user_edited),
         "created_at": c.created_at,
         "reasons": (c.score_details or {}).get("reasons", []),
+        # number of speakers in the clip, when speaker detection ran
+        "speakers": ((c.score_details or {}).get("speakers") or {}).get("count"),
     }
     segments, words = _transcript(db, c.video_id)
     data["text"] = text_for_range(segments, c.start_time, c.end_time, words=words)
@@ -317,6 +319,28 @@ def _shift_reframe(reframe: Optional[dict], offset: float, duration: float) -> O
     before = [p for p in pts if p[0] <= 0]
     kept = ([(0.0, before[-1][1])] if before else []) + [p for p in pts if 0 < p[0] <= duration]
     return {**reframe, "path": kept or [(0.0, reframe["path"][0][1])], "duration": duration}
+
+
+@router.get("/{clip_id}/speakers")
+def clip_speakers(clip_id: int, db: Session = Depends(get_db)):
+    """Who speaks when inside the clip (times relative to the clip start)."""
+    from app.services.ai import speakers
+    from app.services.captions import transcript_for
+
+    clip = _get_clip(db, clip_id)
+    t = transcript_for(db, clip)
+    detected = t is not None and t.speaker_segments is not None
+    turns = speakers.turns_in(t.speaker_segments, clip.start_time, clip.end_time) if detected else []
+    shares = speakers.talk_shares(t.speaker_segments, clip.start_time, clip.end_time) if detected else {}
+    return {
+        "available": speakers.available(),
+        "detected": detected,
+        "count": len(shares),
+        "video_speakers": (t.speaker_info or {}).get("num_speakers") if detected else None,
+        "shares": {str(k): v for k, v in shares.items()},
+        "turns": [{"start": round(x["start"] - clip.start_time, 2), "end": round(x["end"] - clip.start_time, 2),
+                   "speaker": x["speaker"]} for x in turns],
+    }
 
 
 @router.get("/{clip_id}/reframe")

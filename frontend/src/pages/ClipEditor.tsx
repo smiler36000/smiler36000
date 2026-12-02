@@ -17,6 +17,7 @@ import {
 } from "../components/ui"
 import { CaptionsPanel } from "../components/CaptionsPanel"
 import { MetadataPanel } from "../components/MetadataPanel"
+import { SpeakerTimeline } from "../components/SpeakerTimeline"
 import { ExportFormat, useBrandKits, type FormatValue } from "../components/ExportFormat"
 import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, type Resolution, formatBytes, exportLabel } from "../api"
 
@@ -255,6 +256,15 @@ export const ClipEditor = () => {
             </CardHeader>
             <CardContent>
               {project.video && <VideoPlayer ref={videoRef} src={api.videoUrl(clip.video_id)} onTimeUpdate={onTime} />}
+              <SpeakerTimeline
+                clipId={clip.id}
+                clipStart={clip.start_time}
+                duration={clip.end_time - clip.start_time}
+                refreshKey={`${clip.start_time}-${clip.end_time}`}
+                onSeek={(t) => {
+                  if (videoRef.current) videoRef.current.currentTime = t
+                }}
+              />
               <div className="flex flex-wrap items-center gap-2 mt-4">
                 <Button size="sm" leftIcon={<Play className="w-4 h-4" />} onClick={playRange}>
                   Play clip
