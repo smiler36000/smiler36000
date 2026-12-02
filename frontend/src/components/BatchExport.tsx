@@ -113,7 +113,7 @@ export const BatchExport = ({ clips, projectNames, onFinished }: { clips: Clip[]
         <CardDescription>Same options for every clip. They are rendered one at a time, so the PC stays usable.</CardDescription>
       </CardHeader>
       <CardContent>
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-[3fr_2fr] gap-6">
           <div className="space-y-4">
             {projectIds.length > 1 && (
               <div>
@@ -138,7 +138,7 @@ export const BatchExport = ({ clips, projectNames, onFinished }: { clips: Clip[]
             <Toggle label="Remove pauses" description={`Silent gaps longer than ${settings?.max_pause ?? 0.6} s`} checked={pauses} onChange={setPauses} />
             <Toggle label="Normalise loudness" description="About −14 LUFS" checked={normalize} onChange={setNormalize} />
             <Toggle label="Only clips not exported yet" description="Skip clips that already have an export" checked={onlyNew} onChange={setOnlyNew} />
-            <div className="grid grid-cols-2 gap-3 mt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 gap-3 mt-2">
               <div>
                 <label className="block text-xs text-slate-400 mb-1">Framing</label>
                 <select value={reframe} onChange={(e) => setReframe(e.target.value as ReframeMode)} className="w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm outline-none">

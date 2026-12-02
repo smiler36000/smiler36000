@@ -106,7 +106,9 @@ if _INDEX.is_file():
             # Never serve anything outside the dist folder
             if candidate.is_file() and FRONTEND_DIST in candidate.parents:
                 return FileResponse(candidate)
-        return FileResponse(_INDEX)
+        # never cache the page itself: after an update it must point at the
+        # new asset files (the old ones are deleted by the build)
+        return FileResponse(_INDEX, headers={"Cache-Control": "no-cache"})
 else:
 
     @app.get("/", tags=["root"])

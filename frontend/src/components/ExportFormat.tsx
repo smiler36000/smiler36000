@@ -36,7 +36,7 @@ export const useBrandKits = () => {
   return { kits, defaultId, loaded }
 }
 
-const selectCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm outline-none"
+const selectCls = "w-full bg-slate-900 border border-slate-600 rounded-lg px-2 py-2 text-slate-100 text-sm outline-none"
 
 /**
  * Platform presets + resolution + frame rate + brand kit.
@@ -95,9 +95,9 @@ export const ExportFormat = ({
           <div>
             <label className="block text-xs text-slate-400 mb-1">Shape</label>
             <select value={value.aspect} onChange={(e) => onChange({ ...value, aspect: e.target.value as AspectRatio })} className={selectCls}>
-              <option value="9:16">9:16 vertical</option>
-              <option value="1:1">1:1 square</option>
-              <option value="16:9">16:9 landscape</option>
+              <option value="9:16">9:16</option>
+              <option value="1:1">1:1</option>
+              <option value="16:9">16:9</option>
             </select>
           </div>
         )}
