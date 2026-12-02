@@ -2,7 +2,8 @@ import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Download, Trash2 as Trash, Video, AlertCircle, ArrowLeft, Edit2 as Edit, FolderOpen } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, EmptyState, SkeletonText, Badge } from "../components/ui"
-import { api, errorMessage, formatTime, formatBytes, type Clip, type ExportFile } from "../api"
+import { api, errorMessage, formatTime, formatBytes, exportLabel, type Clip, type ExportFile } from "../api"
+import { BatchExport } from "../components/BatchExport"
 
 /** One clip with every format exported for it. */
 interface Row {
@@ -14,13 +15,17 @@ export const Export = () => {
   const navigate = useNavigate()
   const [exported, setExported] = useState<Row[]>([])
   const [approved, setApproved] = useState<Clip[]>([])
+  const [clips, setClips] = useState<Clip[]>([])
+  const [projectNames, setProjectNames] = useState<Record<number, string>>({})
   const [exportsDir, setExportsDir] = useState<string>("")
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
   const load = async () => {
     try {
-      const [allFiles, allClips, settings] = await Promise.all([api.listExports(), api.listClips(), api.getSettings()])
+      const [allFiles, allClips, settings, projects] = await Promise.all([api.listExports(), api.listClips(), api.getSettings(), api.listProjects()])
+      setClips(allClips)
+      setProjectNames(Object.fromEntries(projects.map((p) => [p.id, p.name])))
       const byClip = new Map<number, ExportFile[]>()
       for (const f of allFiles) byClip.set(f.clip_id, [...(byClip.get(f.clip_id) ?? []), f])
       const rows: Row[] = allClips.filter((c) => byClip.has(c.id)).map((clip) => ({ clip, files: byClip.get(clip.id)! }))
@@ -80,6 +85,8 @@ export const Export = () => {
         <SkeletonText lines={4} />
       ) : (
         <div className="space-y-8">
+          <BatchExport clips={clips} projectNames={projectNames} onFinished={load} />
+
           <Card>
             <CardHeader>
               <CardTitle>Exported clips</CardTitle>
@@ -105,7 +112,7 @@ export const Export = () => {
                         <div className="mt-3 space-y-2">
                           {files.map((f) => (
                             <div key={f.export_id} className="flex items-center gap-3">
-                              <Badge variant="secondary">{f.aspect_ratio ?? "MP4"}</Badge>
+                              <Badge variant="secondary">{exportLabel(f)}</Badge>
                               <span className="text-xs text-slate-500 truncate flex-1" title={f.export_path ?? ""}>
                                 {f.file_exists ? `${f.file_name} · ${formatBytes(f.file_size ?? 0)}` : "File was moved or deleted"}
                               </span>
