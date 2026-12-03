@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { History as HistoryIcon, HardDrive, AlertCircle } from "lucide-react"
-import { Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, StatusBadge, Badge, EmptyState } from "../components/ui"
+import { PageHeader, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, StatusBadge, Badge, EmptyState } from "../components/ui"
 import { api, errorMessage, formatBytes, formatTime, type HistoryItem, type StorageInfo } from "../api"
 
 const when = (iso: string | null) => (iso ? new Date(iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z").toLocaleString() : "")
@@ -25,9 +25,11 @@ export const History = () => {
   const usedTotal = storage ? Object.values(storage.folders).reduce((a, f) => a + f.bytes, 0) : 0
 
   return (
-    <div className="text-slate-50 pb-8">
-      <h1 className="text-3xl font-bold tracking-tight">History</h1>
+    <div className="pb-8">
+      <PageHeader title="Activity" subtitle="Every analysis and export on this computer, newest first, with how long it took." />
+      <div className="hidden">
       <p className="text-slate-400 mt-1 mb-8">Every analysis and export on this computer, newest first</p>
+      </div>
 
       {error && (
         <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300 flex gap-3">

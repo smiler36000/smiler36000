@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Download, Trash2 as Trash, Video, AlertCircle, ArrowLeft, Edit2 as Edit, FolderOpen } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, EmptyState, SkeletonText, Badge } from "../components/ui"
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, EmptyState, SkeletonText, Badge, PageHeader } from "../components/ui"
 import { api, errorMessage, formatTime, formatBytes, exportLabel, type Clip, type ExportFile } from "../api"
 import { BatchExport } from "../components/BatchExport"
 
@@ -58,21 +58,25 @@ export const Export = () => {
   const editLink = (c: Clip) => `/clip-editor?project=${c.project_id}&clip=${c.id}`
 
   return (
-    <div className="text-slate-50 pb-8">
-      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-6 mb-8">
-        <div className="flex-1">
-          <h1 className="text-3xl font-bold tracking-tight">Exports</h1>
-          <p className="text-slate-400 mt-1">Download your rendered clips</p>
-          {exportsDir && (
-            <p className="text-xs text-slate-500 mt-2 flex items-center gap-1">
-              <FolderOpen className="w-3 h-3" /> Saved in {exportsDir}
-            </p>
-          )}
-        </div>
-        <Button leftIcon={<ArrowLeft className="w-4 h-4" />} onClick={() => navigate("/")} variant="outline">
-          Back to Dashboard
-        </Button>
-      </div>
+    <div className="pb-8">
+      <PageHeader
+        title="Export Studio"
+        subtitle={
+          <>
+            Render approved clips in one go, then download the MP4s.
+            {exportsDir && (
+              <span className="flex items-center gap-1 mt-1 text-xs text-slate-500">
+                <FolderOpen className="w-3 h-3" /> Saved in {exportsDir}
+              </span>
+            )}
+          </>
+        }
+        actions={
+          <Button leftIcon={<ArrowLeft className="w-4 h-4" />} onClick={() => navigate("/clip-finder")} variant="secondary">
+            Clip Finder
+          </Button>
+        }
+      />
 
       {error && (
         <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300 flex gap-3">
