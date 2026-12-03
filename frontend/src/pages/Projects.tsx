@@ -151,7 +151,7 @@ export const Projects = () => {
         <EmptyState
           icon={<FolderKanban className="w-6 h-6" />}
           title="No projects yet"
-          description="Upload a video, or bring in your own YouTube video, to get started."
+          description="Paste a video link to get started."
           action={
             <Button variant="gradient" leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")}>
               New project

@@ -14,12 +14,11 @@ import {
   CheckCircle2,
   XCircle,
   Loader2,
-  Wand2,
   Captions,
   Crop,
   Globe,
-  Link2,
 } from "lucide-react"
+import { UrlImport } from "../components/UrlImport"
 import { Button, StatCard, EmptyState, Skeleton, StatusBadge, ProgressBar, ScoreRing, cx } from "../components/ui"
 import { api, errorMessage, formatBytes, formatTime, type Clip, type HistoryItem, type Project, type StorageInfo } from "../api"
 
@@ -59,14 +58,6 @@ export const Dashboard = () => {
   const [storage, setStorage] = useState<StorageInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-
-  const [link, setLink] = useState("")
-  const startFromLink = () => {
-    const u = link.trim()
-    if (!u) return navigate("/upload")
-    const yt = /(^|\.|\/\/)(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(u)
-    navigate(`/upload?mode=${yt ? "youtube" : "link"}&url=${encodeURIComponent(u)}`)
-  }
 
   const load = async () => {
     try {
@@ -140,41 +131,15 @@ export const Dashboard = () => {
           <p className="text-slate-400 mt-4 max-w-xl mx-auto text-[15px] leading-relaxed">
             Transcribe, find the best moments, reframe to vertical and caption them, all on this computer.
           </p>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              startFromLink()
-            }}
-            className="mt-8 max-w-2xl mx-auto flex items-center gap-2 p-1.5 pl-4 rounded-full bg-slate-950/80 border border-white/[0.12] focus-within:border-purple-400/60 shadow-[0_20px_60px_-20px_rgba(108,80,255,0.6)]"
-          >
-            <Link2 className="w-4 h-4 text-slate-500 shrink-0" />
-            <input
-              value={link}
-              onChange={(e) => setLink(e.target.value)}
-              placeholder="Paste a YouTube or video link, or upload a file"
-              aria-label="Video link"
-              className="flex-1 min-w-0 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500 py-2"
-            />
-            <button
-              type="button"
-              onClick={() => navigate("/upload?mode=file")}
-              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-4 rounded-full text-sm font-medium text-slate-300 hover:text-white hover:bg-white/[0.06]"
-            >
-              <Upload className="w-4 h-4" /> Upload
-            </button>
-            <button type="submit" className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-sm font-semibold bg-white text-slate-950 hover:bg-slate-200 transition-colors">
-              <Wand2 className="w-4 h-4" /> Get clips
-            </button>
-          </form>
-          <p className="text-[11px] text-slate-500 mt-3">
-            YouTube links open the guided flow for your own videos (nothing is downloaded from YouTube). Other https links use the safe link import.
-          </p>
+          <div className="mt-8">
+            <UrlImport compact />
+          </div>
           <div className="flex flex-wrap justify-center gap-2 mt-7">
             {[
               { icon: Sparkles, t: "AI clipping" },
               { icon: Captions, t: "Animated captions" },
               { icon: Crop, t: "Face-tracking reframe" },
-              { icon: Youtube, t: "YouTube workflow" },
+              { icon: Youtube, t: "Dropbox & Drive links" },
               { icon: Globe, t: "100% local" },
             ].map(({ icon: Icon, t }) => (
               <span key={t} className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs text-slate-300 bg-white/[0.04] border border-white/[0.08]">
@@ -247,7 +212,7 @@ export const Dashboard = () => {
               description="Upload a video with speech (a podcast, interview, talk or vlog) and ClipPilot will find the best moments."
               action={
                 <Button variant="gradient" leftIcon={<Upload className="w-4 h-4" />} onClick={() => navigate("/upload")}>
-                  Create your first project
+                  Paste your first link
                 </Button>
               }
             />

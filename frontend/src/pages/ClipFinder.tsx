@@ -410,10 +410,10 @@ export const ClipFinder = () => {
           <EmptyState
             icon={<Sparkles className="w-6 h-6" />}
             title="No projects yet"
-            description="Upload your first video to start creating clips."
+            description="Paste a video link to start creating clips."
             action={
               <Button variant="gradient" leftIcon={<UploadIcon className="w-4 h-4" />} onClick={() => navigate("/upload")}>
-                Upload video
+                New project
               </Button>
             }
           />

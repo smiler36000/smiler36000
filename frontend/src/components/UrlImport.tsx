@@ -1,39 +1,45 @@
 import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
-import { Link2, Download, ShieldCheck, AlertCircle, XCircle, CheckCircle2 } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, ProgressBar } from "./ui"
-import { api, errorMessage, formatBytes, type UrlCheck, type UrlImportStatus } from "../api"
+import { Link2, Wand2, ShieldCheck, AlertCircle, XCircle, Loader2, MonitorPlay } from "lucide-react"
+import { ProgressBar, cx } from "./ui"
+import { api, errorMessage, formatBytes, type LengthPreset, type UrlCheck, type UrlImportStatus } from "../api"
+
+const PRESETS: { id: LengthPreset | null; label: string }[] = [
+  { id: null, label: "Auto length" },
+  { id: "short", label: "15–30 s" },
+  { id: "medium", label: "30–60 s" },
+  { id: "long", label: "60–90 s" },
+]
 
 /**
- * Import a video from a direct link (Phase 8).
- * Free-licence sites are accepted directly; any other direct link only after
- * the user confirms they own it or have permission. Platforms are refused.
- * When the download finishes, the user goes to "Ready to analyse": analysis
- * never starts by itself.
+ * URL → Get Clips. Downloads the video through the safe link importer, then
+ * the analysis starts automatically (pressing Get Clips is the approval) and
+ * the user lands on the Clip Finder, which shows live progress.
  */
-export const UrlImport = ({ initialUrl = "" }: { initialUrl?: string }) => {
+export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: string; compact?: boolean }) => {
   const navigate = useNavigate()
   const [url, setUrl] = useState(initialUrl)
   const [check, setCheck] = useState<UrlCheck | null>(null)
   const [permission, setPermission] = useState(false)
+  const [preset, setPreset] = useState<LengthPreset | null>(null)
   const [job, setJob] = useState<UrlImportStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  // Check the link as it's typed (no network access, nothing downloaded)
   useEffect(() => {
     setPermission(false)
+    setError(null)
     if (!url.trim()) {
       setCheck(null)
       return
     }
     const t = window.setTimeout(() => {
       api.checkUrl(url.trim()).then(setCheck).catch((e) => setError(errorMessage(e)))
-    }, 300)
+    }, 250)
     return () => window.clearTimeout(t)
   }, [url])
 
-  const active = job && ["pending", "downloading", "checking"].includes(job.status)
+  const active = !!job && ["pending", "downloading", "checking"].includes(job.status)
 
   useEffect(() => {
     if (!job || !active) return
@@ -41,7 +47,7 @@ export const UrlImport = ({ initialUrl = "" }: { initialUrl?: string }) => {
       try {
         const s = await api.urlImportStatus(job.import_id)
         setJob(s)
-        if (s.status === "completed" && s.project_id) navigate(`/analyse?project=${s.project_id}`)
+        if (s.status === "completed" && s.project_id) navigate(`/clip-finder?project=${s.project_id}`)
       } catch {
         /* keep polling */
       }
@@ -49,11 +55,15 @@ export const UrlImport = ({ initialUrl = "" }: { initialUrl?: string }) => {
     return () => window.clearInterval(t)
   }, [job?.import_id, active])
 
+  const youtube = !!check && !check.ok && /youtube/i.test(check.error || "")
+  const canStart = !!check?.ok && (!check.needs_permission || permission) && !active && !busy
+
   const start = async () => {
+    if (!canStart) return
     setBusy(true)
     setError(null)
     try {
-      setJob(await api.importUrl(url.trim(), permission))
+      setJob(await api.importUrl(url.trim(), permission, true, preset))
     } catch (e) {
       setError(errorMessage(e))
     } finally {
@@ -61,101 +71,113 @@ export const UrlImport = ({ initialUrl = "" }: { initialUrl?: string }) => {
     }
   }
 
-  const canStart = !!check?.ok && (!check.needs_permission || permission) && !active && !busy
-
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-      <div className="lg:col-span-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Import from a link</CardTitle>
-            <CardDescription>A direct link to a video file (MP4, MOV, MKV or WebM, up to 2 GB). It downloads to D:.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="flex items-center gap-2">
-              <Link2 className="w-4 h-4 text-slate-400 shrink-0" />
-              <input
-                value={url}
-                onChange={(e) => setUrl(e.target.value)}
-                disabled={!!active}
-                placeholder="https://archive.org/download/…/video.mp4"
-                className="field flex-1"
-              />
-            </div>
+    <div className={cx("w-full", compact ? "max-w-2xl mx-auto" : "")}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          start()
+        }}
+        className="flex items-center gap-2 p-1.5 pl-4 rounded-full bg-slate-950/80 border border-white/[0.12] focus-within:border-purple-400/60 shadow-[0_20px_60px_-20px_rgba(108,80,255,0.6)]"
+      >
+        <Link2 className="w-4 h-4 text-slate-500 shrink-0" />
+        <input
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          disabled={active}
+          placeholder="Paste a video link (Dropbox, Google Drive, Internet Archive, your site…)"
+          aria-label="Video link"
+          className="flex-1 min-w-0 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500 py-2"
+        />
+        <button
+          type="submit"
+          disabled={!canStart}
+          className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-sm font-semibold bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-40 transition-colors shrink-0"
+        >
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />} Get clips
+        </button>
+      </form>
 
-            {check && !check.ok && (
-              <p className="mt-3 text-sm text-amber-300 flex gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                {check.error}
-              </p>
+      <div className="flex flex-wrap items-center justify-center gap-1.5 mt-3">
+        {PRESETS.map((p) => (
+          <button
+            key={p.label}
+            type="button"
+            disabled={active}
+            onClick={() => setPreset(p.id)}
+            className={cx(
+              "h-7 px-3 rounded-full text-xs border transition-colors",
+              preset === p.id ? "bg-white/[0.12] border-white/25 text-white" : "border-white/[0.08] text-slate-400 hover:text-white",
             )}
-            {check?.ok && check.kind === "licensed" && (
-              <p className="mt-3 text-sm text-emerald-300 flex gap-2">
-                <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
-                {check.site}: this site's terms allow downloading its files. Check the licence of the specific video before you publish clips.
-              </p>
-            )}
-            {check?.ok && check.kind === "own" && (
-              <label className="mt-3 flex gap-2 items-start text-sm text-slate-200 cursor-pointer">
-                <input type="checkbox" className="mt-1 accent-purple-500" checked={permission} onChange={(e) => setPermission(e.target.checked)} disabled={!!active} />
-                <span>
-                  I own this video or have permission to download it from <b>{check.host}</b>.
-                  <span className="block text-xs text-slate-500">This site isn't on ClipPilot's list of free-licence sites, so it's your call.</span>
-                </span>
-              </label>
-            )}
-
-            <div className="flex gap-3 mt-5">
-              <Button leftIcon={<Download className="w-4 h-4" />} onClick={start} disabled={!canStart} isLoading={busy}>
-                Import video
-              </Button>
-              {active && (
-                <Button variant="outline" leftIcon={<XCircle className="w-4 h-4" />} onClick={async () => setJob(await api.cancelUrlImport(job!.import_id))}>
-                  Cancel
-                </Button>
-              )}
-            </div>
-
-            {job && (
-              <div className="mt-5">
-                {active && (
-                  <>
-                    <ProgressBar value={job.bytes_total ? job.progress : job.status === "checking" ? 100 : 5} />
-                    <p className="text-xs text-slate-400 mt-2">
-                      {job.message}
-                      {job.bytes_done > 0 && ` · ${formatBytes(job.bytes_done)}${job.bytes_total ? ` of ${formatBytes(job.bytes_total)}` : ""}`}
-                    </p>
-                  </>
-                )}
-                {job.status === "completed" && (
-                  <p className="text-sm text-emerald-300 flex gap-2">
-                    <CheckCircle2 className="w-4 h-4" /> {job.message}. Opening the analysis screen…
-                  </p>
-                )}
-                {job.status === "failed" && <p className="text-sm text-red-400">{job.message}</p>}
-                {job.status === "cancelled" && <p className="text-sm text-slate-400">Import cancelled; nothing was kept.</p>}
-              </div>
-            )}
-            {error && <p className="text-sm text-red-400 mt-3">{error}</p>}
-          </CardContent>
-        </Card>
+          >
+            {p.label}
+          </button>
+        ))}
       </div>
-      <Card>
-        <CardHeader>
-          <CardTitle>Which links work</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <ul className="text-xs text-slate-400 space-y-2 list-disc pl-4">
-            <li>
-              Free-licence sites: {(check?.licensed_sites ?? ["Internet Archive", "NASA Image and Video Library", "Pexels", "Pixabay", "Wikimedia Commons"]).join(", ")}.
-            </li>
-            <li>Direct links to your own files (e.g. a Dropbox or your own website), after you confirm permission.</li>
-            <li>Not YouTube, TikTok, Instagram, Facebook, X, Twitch or Vimeo: their terms don't allow it. For YouTube, use the "From YouTube" tab.</li>
-            <li>Only secure https links. Links to your own network or computer are blocked for safety.</li>
-            <li>ClipPilot never logs in to sites. Links that need a login won't work.</li>
-          </ul>
-        </CardContent>
-      </Card>
+
+      <div className="mt-4 text-left space-y-3">
+        {youtube && (
+          <div className="p-4 rounded-2xl border border-amber-400/25 bg-amber-500/[0.07] flex gap-3">
+            <MonitorPlay className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
+            <div className="text-[13px] text-amber-50/90 leading-relaxed">
+              <p className="font-semibold text-amber-200">YouTube links can't be turned into clips automatically</p>
+              <p className="mt-1">
+                YouTube only allows downloads inside its own apps, and its official API gives titles and thumbnails, never the video itself. ClipPilot
+                won't work around that. For <b>your own</b> video: download it in{" "}
+                <a className="underline" href="https://studio.youtube.com" target="_blank" rel="noopener noreferrer">
+                  YouTube Studio
+                </a>{" "}
+                (⋮ → Download), put the file in your Dropbox or Google Drive, and paste that share link here.
+              </p>
+            </div>
+          </div>
+        )}
+        {check && !check.ok && !youtube && (
+          <p className="text-sm text-amber-300 flex gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> {check.error}
+          </p>
+        )}
+        {check?.ok && check.kind === "licensed" && (
+          <p className="text-[13px] text-emerald-300 flex gap-2">
+            <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" /> {check.site}: downloads allowed by the site's terms. Check the video's own licence before publishing.
+          </p>
+        )}
+        {check?.ok && check.kind === "own" && (
+          <label className="flex gap-2.5 items-start text-[13px] text-slate-200 cursor-pointer">
+            <input type="checkbox" className="mt-0.5 accent-purple-500" checked={permission} onChange={(e) => setPermission(e.target.checked)} disabled={active} />
+            <span>
+              I own this video or have permission to download it from <b>{check.host}</b>.
+            </span>
+          </label>
+        )}
+
+        {job && (
+          <div className="surface p-4">
+            {active && (
+              <>
+                <ProgressBar
+                  value={job.bytes_total ? job.progress : job.status === "checking" ? 100 : 4}
+                  label={
+                    job.status === "checking"
+                      ? "Checking the video…"
+                      : `${job.message || "Downloading"}${job.bytes_done > 0 ? ` · ${formatBytes(job.bytes_done)}${job.bytes_total ? ` of ${formatBytes(job.bytes_total)}` : ""}` : ""}`
+                  }
+                />
+                <div className="flex items-center justify-between mt-3">
+                  <p className="text-xs text-slate-500">Step 1 of 2: getting the video. AI analysis starts automatically after.</p>
+                  <button type="button" onClick={async () => setJob(await api.cancelUrlImport(job.import_id))} className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1">
+                    <XCircle className="w-3.5 h-3.5" /> Cancel
+                  </button>
+                </div>
+              </>
+            )}
+            {job.status === "completed" && <p className="text-sm text-emerald-300">Video ready. Opening the Clip Finder…</p>}
+            {job.status === "failed" && <p className="text-sm text-red-300">{job.message}</p>}
+            {job.status === "cancelled" && <p className="text-sm text-slate-400">Cancelled; nothing was kept.</p>}
+          </div>
+        )}
+        {error && <p className="text-sm text-red-400">{error}</p>}
+      </div>
     </div>
   )
 }
