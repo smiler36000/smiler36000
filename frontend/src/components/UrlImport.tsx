@@ -11,9 +11,9 @@ import { api, errorMessage, formatBytes, type UrlCheck, type UrlImportStatus } f
  * When the download finishes, the user goes to "Ready to analyse": analysis
  * never starts by itself.
  */
-export const UrlImport = () => {
+export const UrlImport = ({ initialUrl = "" }: { initialUrl?: string }) => {
   const navigate = useNavigate()
-  const [url, setUrl] = useState("")
+  const [url, setUrl] = useState(initialUrl)
   const [check, setCheck] = useState<UrlCheck | null>(null)
   const [permission, setPermission] = useState(false)
   const [job, setJob] = useState<UrlImportStatus | null>(null)

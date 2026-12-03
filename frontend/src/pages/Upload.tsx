@@ -135,14 +135,14 @@ export const Upload = () => {
       )}
 
       {mode === "link" ? (
-        <UrlImport />
+        <UrlImport initialUrl={params.get("url") ?? ""} />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             {youtube && (
               <section className="surface p-5 sm:p-6">
                 <StepTitle n={1} title="Paste your YouTube link and get the file" text="Saved as the project's source. ClipPilot never downloads from YouTube." />
-                <YouTubeSource value={source} onChange={setSource} disabled={busy} />
+                <YouTubeSource value={source} onChange={setSource} disabled={busy} initialUrl={params.get("url") ?? undefined} />
               </section>
             )}
 

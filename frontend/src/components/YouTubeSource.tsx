@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Link2, CheckCircle2, AlertCircle, ExternalLink, Info, Loader2 } from "lucide-react"
 import { Button } from "./ui"
 import { api, errorMessage, type YouTubeValidation } from "../api"
@@ -26,12 +26,19 @@ export const YouTubeSource = ({
   value,
   onChange,
   disabled,
+  initialUrl,
 }: {
   value: ConfirmedSource | null
   onChange: (s: ConfirmedSource | null) => void
   disabled?: boolean
+  initialUrl?: string
 }) => {
-  const [url, setUrl] = useState(value?.url ?? "")
+  const [url, setUrl] = useState(value?.url ?? initialUrl ?? "")
+  // a link pasted on the dashboard is checked right away (no download)
+  useEffect(() => {
+    if (initialUrl && !value) check()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<YouTubeValidation | null>(null)
   const [error, setError] = useState<string | null>(null)

@@ -18,6 +18,7 @@ import {
   Captions,
   Crop,
   Globe,
+  Link2,
 } from "lucide-react"
 import { Button, StatCard, EmptyState, Skeleton, StatusBadge, ProgressBar, ScoreRing, cx } from "../components/ui"
 import { api, errorMessage, formatBytes, formatTime, type Clip, type HistoryItem, type Project, type StorageInfo } from "../api"
@@ -58,6 +59,14 @@ export const Dashboard = () => {
   const [storage, setStorage] = useState<StorageInfo | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+
+  const [link, setLink] = useState("")
+  const startFromLink = () => {
+    const u = link.trim()
+    if (!u) return navigate("/upload")
+    const yt = /(^|\.|\/\/)(youtube\.com|youtu\.be|youtube-nocookie\.com)\//i.test(u)
+    navigate(`/upload?mode=${yt ? "youtube" : "link"}&url=${encodeURIComponent(u)}`)
+  }
 
   const load = async () => {
     try {
@@ -117,47 +126,60 @@ export const Dashboard = () => {
 
   return (
     <div>
-      {/* hero */}
+      {/* hero: link-first, like the input bars of leading clipping apps */}
       <section className="relative overflow-hidden rounded-3xl border border-white/[0.07] bg-slate-900 mb-8">
-        <div className="absolute inset-0 bg-grid opacity-60" />
-        <div className="absolute -top-24 -right-16 w-[420px] h-[420px] rounded-full bg-purple-600/25 blur-[110px]" />
-        <div className="absolute -bottom-32 left-1/3 w-[360px] h-[360px] rounded-full bg-cyan-400/10 blur-[110px]" />
-        <div className="relative p-6 sm:p-10 flex flex-col lg:flex-row lg:items-center gap-8">
-          <div className="flex-1 min-w-0">
-            <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-purple-200 bg-purple-500/10 border border-purple-400/20 rounded-full px-3 py-1 mb-4">
-              <Sparkles className="w-3.5 h-3.5" /> Free · local · private
-            </p>
-            <h1 className="text-3xl sm:text-[40px] leading-[1.1] font-semibold tracking-tight text-white">
-              Turn long videos into <span className="text-gradient">viral-ready clips</span>
-            </h1>
-            <p className="text-slate-400 mt-4 max-w-xl text-[15px] leading-relaxed">
-              ClipPilot transcribes your video, finds the strongest moments, reframes them for vertical, adds animated captions and exports, all
-              on this computer.
-            </p>
-            <div className="flex flex-wrap gap-3 mt-7">
-              <Button size="lg" variant="gradient" leftIcon={<Wand2 className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload")}>
-                Create new project
-              </Button>
-              <Button size="lg" variant="secondary" leftIcon={<Upload className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload?mode=file")}>
-                Upload video
-              </Button>
-              <Button size="lg" variant="secondary" leftIcon={<Youtube className="w-[18px] h-[18px]" />} onClick={() => navigate("/upload?mode=youtube")}>
-                Import from YouTube
-              </Button>
-            </div>
-          </div>
-          <div className="hidden xl:grid grid-cols-2 gap-3 w-[340px] shrink-0">
+        <div className="absolute inset-0 bg-grid opacity-50" />
+        <div className="absolute -top-32 left-1/2 -translate-x-1/2 w-[640px] h-[360px] rounded-full bg-purple-600/25 blur-[120px]" />
+        <div className="relative px-6 py-12 sm:py-16 text-center">
+          <p className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-purple-200 bg-purple-500/10 border border-purple-400/20 rounded-full px-3 py-1 mb-5">
+            <Sparkles className="w-3.5 h-3.5" /> Free · local · private
+          </p>
+          <h1 className="text-3xl sm:text-5xl leading-[1.08] font-semibold tracking-tight text-white max-w-3xl mx-auto">
+            Turn long videos into <span className="text-gradient">viral-ready clips</span>
+          </h1>
+          <p className="text-slate-400 mt-4 max-w-xl mx-auto text-[15px] leading-relaxed">
+            Transcribe, find the best moments, reframe to vertical and caption them, all on this computer.
+          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              startFromLink()
+            }}
+            className="mt-8 max-w-2xl mx-auto flex items-center gap-2 p-1.5 pl-4 rounded-full bg-slate-950/80 border border-white/[0.12] focus-within:border-purple-400/60 shadow-[0_20px_60px_-20px_rgba(108,80,255,0.6)]"
+          >
+            <Link2 className="w-4 h-4 text-slate-500 shrink-0" />
+            <input
+              value={link}
+              onChange={(e) => setLink(e.target.value)}
+              placeholder="Paste a YouTube or video link, or upload a file"
+              aria-label="Video link"
+              className="flex-1 min-w-0 bg-transparent outline-none text-sm text-slate-100 placeholder:text-slate-500 py-2"
+            />
+            <button
+              type="button"
+              onClick={() => navigate("/upload?mode=file")}
+              className="hidden sm:inline-flex items-center gap-1.5 h-10 px-4 rounded-full text-sm font-medium text-slate-300 hover:text-white hover:bg-white/[0.06]"
+            >
+              <Upload className="w-4 h-4" /> Upload
+            </button>
+            <button type="submit" className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-sm font-semibold bg-white text-slate-950 hover:bg-slate-200 transition-colors">
+              <Wand2 className="w-4 h-4" /> Get clips
+            </button>
+          </form>
+          <p className="text-[11px] text-slate-500 mt-3">
+            YouTube links open the guided flow for your own videos (nothing is downloaded from YouTube). Other https links use the safe link import.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2 mt-7">
             {[
-              { icon: Sparkles, t: "Moment detection", d: "Hooks, stories, Q&A" },
-              { icon: Crop, t: "Smart reframing", d: "Follows faces to 9:16" },
-              { icon: Captions, t: "Animated captions", d: "6 styles, word timing" },
-              { icon: Globe, t: "100% local", d: "Whisper + FFmpeg on D:" },
-            ].map(({ icon: Icon, t, d }) => (
-              <div key={t} className="rounded-2xl border border-white/[0.07] bg-white/[0.03] p-4 backdrop-blur-sm">
-                <Icon className="w-5 h-5 text-purple-300" />
-                <p className="text-sm font-medium text-slate-100 mt-3">{t}</p>
-                <p className="text-xs text-slate-500 mt-0.5">{d}</p>
-              </div>
+              { icon: Sparkles, t: "AI clipping" },
+              { icon: Captions, t: "Animated captions" },
+              { icon: Crop, t: "Face-tracking reframe" },
+              { icon: Youtube, t: "YouTube workflow" },
+              { icon: Globe, t: "100% local" },
+            ].map(({ icon: Icon, t }) => (
+              <span key={t} className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs text-slate-300 bg-white/[0.04] border border-white/[0.08]">
+                <Icon className="w-3.5 h-3.5 text-purple-300" /> {t}
+              </span>
             ))}
           </div>
         </div>
