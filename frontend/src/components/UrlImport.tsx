@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { useNavigate } from "react-router-dom"
 import { Link2, Wand2, ShieldCheck, AlertCircle, XCircle, Loader2, MonitorPlay } from "lucide-react"
 import { ProgressBar, cx } from "./ui"
+import { RequestAccessButton } from "./RequestAccess"
 import { api, errorMessage, formatBytes, type LengthPreset, type UrlCheck, type UrlImportStatus } from "../api"
 
 const PRESETS: { id: LengthPreset | null; label: string }[] = [
@@ -115,6 +116,10 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
         ))}
       </div>
 
+      <div className="flex justify-center mt-3">
+        <RequestAccessButton />
+      </div>
+
       <div className="mt-4 text-left space-y-3">
         {youtube && (
           <div className="p-4 rounded-2xl border border-amber-400/25 bg-amber-500/[0.07] flex gap-3">
@@ -127,7 +132,7 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
                 <a className="underline" href="https://studio.youtube.com" target="_blank" rel="noopener noreferrer">
                   YouTube Studio
                 </a>{" "}
-                (⋮ → Download), put the file in your Dropbox or Google Drive, and paste that share link here.
+                (⋮ → Download), put the file in your Dropbox or Google Drive, and paste that share link here. For someone else's video, use “Request video access” to ask the creator for their original file.
               </p>
             </div>
           </div>

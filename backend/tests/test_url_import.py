@@ -259,3 +259,48 @@ class ContentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShareLinkTests(unittest.TestCase):
+    HOSTS = {"drive.usercontent.google.com": ["142.250.1.10"], "accounts.google.com": ["142.250.1.11"],
+             "www.dropbox.com": ["162.125.1.18"], "uc.dropboxusercontent.com": ["162.125.1.19"]}
+
+    def open(self, url, routes):
+        net = FakeNet(routes)
+        return ui.open_video(url, True, resolver=fake_resolver(self.HOSTS), connection_factory=net.factory), net
+
+    def test_conversions_and_folders(self):
+        self.assertEqual(ui.share_link_to_direct("https://drive.google.com/file/d/1AbCdEfGhIjKlMn/view?usp=sharing"),
+                         "https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMn&export=download")
+        self.assertTrue(ui.share_link_to_direct("https://www.dropbox.com/scl/fi/x/v.mp4?rlkey=k&dl=0").endswith("dl=1"))
+        for folder in ("https://drive.google.com/drive/folders/1AbCdEfGhIjKl", "https://www.dropbox.com/sh/abc/def",
+                       "https://www.dropbox.com/scl/fo/abc/def?rlkey=x"):
+            with self.assertRaises(ui.UrlImportError) as cm:
+                ui.classify(folder)
+            self.assertIn("folder", str(cm.exception))
+
+    def test_drive_large_file_page_followed(self):
+        page = ('<html><form id="download-form" action="https://drive.usercontent.google.com/download" method="get">'
+                '<input type="hidden" name="id" value="1AbCdEfGhIjKlMn"><input type="hidden" name="export" value="download">'
+                '<input type="hidden" name="confirm" value="t"><input type="hidden" name="uuid" value="u-1"></form></html>')
+        first = "/download?id=1AbCdEfGhIjKlMn&export=download"
+        routes = {("drive.usercontent.google.com", first): FakeResp(200, {"Content-Type": "text/html"}, page.encode()),
+                  ("drive.usercontent.google.com", "/download?id=1AbCdEfGhIjKlMn&export=download&confirm=t&uuid=u-1"):
+                      FakeResp(200, {"Content-Type": "video/mp4"}, MP4_HEAD)}
+        (resp, _c, final, _i), _ = self.open("https://drive.google.com/file/d/1AbCdEfGhIjKlMn/view", routes)
+        self.assertEqual(resp.status, 200)
+        self.assertIn("confirm=t", final)
+
+    def test_drive_not_shared(self):
+        routes = {("drive.usercontent.google.com", "/download?id=1AbCdEfGhIjKlMn&export=download"):
+                      FakeResp(302, {"Location": "https://accounts.google.com/v3/signin/identifier?continue=x"}),
+                  ("accounts.google.com", "/v3/signin/identifier?continue=x"): FakeResp(200, {"Content-Type": "text/html"}, b"<html>sign in</html>")}
+        with self.assertRaises(ui.UrlImportError) as cm:
+            self.open("https://drive.google.com/file/d/1AbCdEfGhIjKlMn/view", routes)
+        self.assertIn("Anyone with the link", str(cm.exception))
+
+    def test_dropbox_page_instead_of_file(self):
+        routes = {("www.dropbox.com", "/scl/fi/x/v.mp4?rlkey=k&dl=1"): FakeResp(200, {"Content-Type": "text/html"}, b"<html>gone</html>")}
+        with self.assertRaises(ui.UrlImportError) as cm:
+            self.open("https://www.dropbox.com/scl/fi/x/v.mp4?rlkey=k&dl=0", routes)
+        self.assertIn("Dropbox", str(cm.exception))

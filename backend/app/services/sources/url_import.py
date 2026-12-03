@@ -124,12 +124,15 @@ def normalise_host(raw: Optional[str]) -> str:
 
 
 def share_link_to_direct(url: str) -> str:
-    """Official direct-download form of Dropbox / Google Drive share links.
-    (The user's own files; large Drive files show a virus-scan page that
-    can't be passed automatically.)"""
+    """Official direct-download form of Dropbox / Google Drive share links."""
     import re as _re
     parts = urlsplit(url.strip())
     host = (parts.hostname or "").lower()
+    if host in ("www.dropbox.com", "dropbox.com", "drive.google.com", "docs.google.com"):
+        if "/drive/folders/" in parts.path or parts.path.startswith("/sh/") or "/scl/fo/" in parts.path:
+            raise UrlImportError("That's a link to a folder. Open the folder, share the video file itself, and paste that link.")
+        if host == "docs.google.com":
+            raise UrlImportError("That's a Google Docs link, not a video. Share the video file from Google Drive instead.")
     if host in ("www.dropbox.com", "dropbox.com"):
         q = _re.sub(r"(^|&)dl=0", r"\1dl=1", parts.query) if "dl=" in parts.query else (parts.query + "&dl=1" if parts.query else "dl=1")
         return urlunsplit(("https", host, parts.path, q, ""))
@@ -270,6 +273,14 @@ def open_video(url: str, allow_own: bool, resolver: Callable = socket.getaddrinf
             current = urljoin(current, loc)
             continue
         if resp.status == 200:
+            ctype = (resp.getheader("Content-Type") or "").lower()
+            if "text/html" in ctype and _is_share_host(info["host"]):
+                page = resp.read(300_000).decode("utf-8", "replace")
+                conn.close()
+                nxt = _share_page_next(info["host"], page, current)   # raises a clear error if not usable
+                hops.append(info["host"])
+                current = nxt
+                continue
             return resp, conn, current, {**first, "final_host": info["host"], "redirects": hops}
         retry_after = (resp.getheader("Retry-After") or "").strip()
         conn.close()
@@ -283,6 +294,37 @@ def open_video(url: str, allow_own: bool, resolver: Callable = socket.getaddrinf
                                  "ClipPilot doesn't try to get around a site's limits.")
         raise UrlImportError(f"The site answered with an error ({resp.status})")
     raise UrlImportError("Too many redirects")
+
+
+def _is_share_host(host: str) -> bool:
+    return host.endswith("google.com") or host.endswith("dropbox.com") or host.endswith("dropboxusercontent.com")
+
+
+def _share_page_next(host: str, page: str, current: str) -> str:
+    """A Drive/Dropbox web page came back instead of the file. Either it is
+    Google Drive's "can't scan for viruses" page for a large file (follow its
+    own "Download anyway" form, as a person would), or the file isn't shared.
+    Returns the next URL or raises a clear UrlImportError."""
+    import html as _html
+    if host.endswith("google.com"):
+        if host.startswith("accounts.") or "ServiceLogin" in page or "accounts.google.com/v3/signin" in page:
+            raise UrlImportError("Google Drive asked for a sign-in: the file isn't shared publicly. In Drive, choose Share → "
+                                 "General access → 'Anyone with the link' (Viewer), then paste the link again.")
+        form = re.search(r'<form[^>]*id="download-form"[^>]*action="([^"]+)"[^>]*>(.*?)</form>', page, re.S | re.I)
+        if form:
+            action = _html.unescape(form.group(1))
+            fields = re.findall(r'<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(2), re.I)
+            if not urlsplit(action).hostname or not urlsplit(action).hostname.endswith("google.com"):
+                raise UrlImportError("Google Drive returned an unexpected page")
+            from urllib.parse import urlencode
+            return action + ("&" if "?" in action else "?") + urlencode([(k, _html.unescape(v)) for k, v in fields])
+        if "quota" in page.lower() and "exceeded" in page.lower():
+            raise UrlImportError("Google Drive says this file's download limit was reached (too many downloads in 24 h). "
+                                 "Try again later or ask the owner for a fresh copy.")
+        raise UrlImportError("Google Drive didn't return the video. Check that the link is to a video file shared with "
+                             "'Anyone with the link'.")
+    raise UrlImportError("Dropbox showed a web page instead of the video: the link may be expired, private, or a folder. "
+                         "Create a new share link for the video file itself.")
 
 
 def check_headers(resp, max_bytes: int, free_dir: str) -> Tuple[Optional[int], str]:
