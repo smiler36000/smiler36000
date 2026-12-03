@@ -207,6 +207,8 @@ export interface CaptionOptions {
   text_color: string
   accent_color: string
   speaker_colors?: boolean
+  /** a font shipped with Windows; null = the style's own font */
+  font?: string | null
 }
 
 export interface CaptionWord {
@@ -298,6 +300,7 @@ export interface Settings {
   brand_kit_id: string | null
   detect_speakers: boolean
   caption_styles?: Record<CaptionStyle, string>
+  caption_fonts?: string[]
   info?: Record<string, string>
 }
 
