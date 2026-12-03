@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
-import { Sparkles, X, Clock, Film, AlertCircle, Info, ImageOff, Link2 } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, Toggle } from "../components/ui"
+import { Sparkles, X, Clock, Film, AlertCircle, Info, ImageOff, Link2, HardDrive } from "lucide-react"
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, Toggle, PageHeader } from "../components/ui"
 import { api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo, type LengthPreset } from "../api"
 
 /** "about 40 s", "about 3 min" */
@@ -33,7 +33,7 @@ const Preview = ({ v }: { v: AnalysisPreviewVideo }) => {
     )
   }
   return (
-    <div className="bg-black rounded-xl overflow-hidden aspect-video">
+    <div className="bg-black rounded-2xl overflow-hidden aspect-video ring-1 ring-white/[0.07]">
       <video
         src={v.stream_url}
         poster={v.thumbnail_url}
@@ -114,9 +114,12 @@ export const AnalysisConfirm = () => {
   }[est.basis]
 
   return (
-    <div className="text-slate-50 pb-8 max-w-5xl">
-      <h1 className="text-3xl font-bold tracking-tight">Ready to analyse</h1>
-      <p className="text-slate-400 mt-1 mb-6">Check the video, then start AI analysis. Nothing runs until you press Start.</p>
+    <div className="pb-8">
+      <PageHeader
+        eyebrow="Step 2 of 4 · Review"
+        title="Ready to analyse"
+        subtitle="Check the video, then start AI analysis. Nothing runs until you press Start."
+      />
 
       {error && (
         <div className="mb-6 p-4 rounded-xl border border-red-500/30 bg-red-900/20 text-sm text-red-300 flex gap-3">
@@ -125,7 +128,7 @@ export const AnalysisConfirm = () => {
         </div>
       )}
 
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 xl:grid-cols-[1.25fr_1fr] gap-6">
         <div className="space-y-4">
           {data.videos.map((v) => (
             <Preview key={v.id} v={v} />
@@ -141,12 +144,20 @@ export const AnalysisConfirm = () => {
               </CardDescription>
             </CardHeader>
             <CardContent>
+              <div className="grid grid-cols-3 gap-3 mb-5">
+                {[
+                  { icon: Film, label: "Duration", value: formatTime(data.total_duration) },
+                  { icon: HardDrive, label: "File size", value: formatBytes(data.videos.reduce((s, v) => s + (v.file_size || 0), 0)) },
+                  { icon: Clock, label: "Estimated", value: approx(est.seconds).replace("about ", "~") },
+                ].map(({ icon: Icon, label, value }) => (
+                  <div key={label} className="rounded-xl border border-white/[0.07] bg-white/[0.03] p-3">
+                    <Icon className="w-4 h-4 text-purple-300" />
+                    <p className="text-[11px] text-slate-500 mt-2">{label}</p>
+                    <p className="text-base font-semibold text-slate-50 tabular-nums">{value}</p>
+                  </div>
+                ))}
+              </div>
               <dl className="space-y-3 text-sm">
-                <div className="flex items-center gap-3">
-                  <Film className="w-4 h-4 text-slate-500" />
-                  <dt className="text-slate-400 w-28 shrink-0">Duration</dt>
-                  <dd className="text-slate-100">{formatTime(data.total_duration)}</dd>
-                </div>
                 {data.videos.map((v) => (
                   <div key={v.id} className="flex items-start gap-3">
                     <span className="w-4" />
@@ -162,7 +173,7 @@ export const AnalysisConfirm = () => {
                     <Link2 className="w-4 h-4 text-slate-500 mt-0.5" />
                     <dt className="text-slate-400 w-28 shrink-0">Source</dt>
                     <dd className="text-xs break-all">
-                      <a href={data.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-400 hover:text-purple-300 underline">
+                      <a href={data.source.url} target="_blank" rel="noopener noreferrer" className="text-purple-300 hover:text-purple-200 underline underline-offset-2">
                         {data.source.title || data.source.url}
                       </a>
                     </dd>
@@ -292,10 +303,10 @@ export const AnalysisConfirm = () => {
               )}
 
               <div className="flex gap-3 mt-6">
-                <Button leftIcon={<Sparkles className="w-4 h-4" />} onClick={start} disabled={!data.can_analyse || starting} isLoading={starting} className="flex-1">
+                <Button size="lg" variant="gradient" leftIcon={<Sparkles className="w-4 h-4" />} onClick={start} disabled={!data.can_analyse || starting} isLoading={starting} className="flex-1">
                   Start AI Analysis
                 </Button>
-                <Button leftIcon={<X className="w-4 h-4" />} variant="outline" onClick={cancel} disabled={starting}>
+                <Button size="lg" leftIcon={<X className="w-4 h-4" />} variant="outline" onClick={cancel} disabled={starting}>
                   Cancel
                 </Button>
               </div>

@@ -60,6 +60,8 @@ def clip_to_dict(db: Session, c: Clip, detail: bool = False) -> dict:
     }
     segments, words = _transcript(db, c.video_id)
     data["text"] = text_for_range(segments, c.start_time, c.end_time, words=words)
+    from app.services.ai.categories import categorise
+    data["categories"] = categorise(data["text"] or "")
     if detail and c.score_details:
         data["breakdown"] = c.score_details.get("breakdown")
         data["thumbnail_path"] = c.thumbnail_path

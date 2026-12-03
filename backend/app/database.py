@@ -158,6 +158,27 @@ class Export(Base):
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
 
+class UrlImport(Base):
+    """A direct video URL import (Phase 8). Runs on the separate import worker."""
+    __tablename__ = "url_imports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    url = Column(String(2048), nullable=False)
+    host = Column(String(255), nullable=False)
+    kind = Column(String(20), nullable=False)            # licensed | own
+    site = Column(String(100), nullable=True)            # e.g. "Wikimedia Commons"
+    permission_confirmed = Column(Boolean, default=False, nullable=False)
+    status = Column(String(30), default="pending", nullable=False)   # pending/downloading/checking/completed/failed/cancelled
+    progress = Column(Integer, default=0, nullable=False)
+    bytes_done = Column(Integer, default=0, nullable=False)
+    bytes_total = Column(Integer, nullable=True)
+    file_name = Column(String(200), nullable=True)
+    message = Column(Text, nullable=True)
+    project_id = Column(Integer, nullable=True)          # set when finished (no FK: project may be deleted)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30},

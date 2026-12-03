@@ -24,7 +24,8 @@ JobRunner = Callable[[int, threading.Event], None]
 class JobManager:
     """Single-worker FIFO job queue."""
 
-    def __init__(self):
+    def __init__(self, name: str = "clippilot-worker"):
+        self._name = name
         self._queue: "queue.Queue[Optional[Tuple[str, int]]]" = queue.Queue()
         self._runners: Dict[str, JobRunner] = {}
         self._cancel_events: Dict[Tuple[str, int], threading.Event] = {}
@@ -40,7 +41,7 @@ class JobManager:
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
-        self._thread = threading.Thread(target=self._worker, name="clippilot-worker", daemon=True)
+        self._thread = threading.Thread(target=self._worker, name=self._name, daemon=True)
         self._thread.start()
         logger.info("Job worker started")
 
@@ -106,3 +107,6 @@ def utcnow() -> datetime:
 
 # Process-wide instance used by the API routers
 job_manager = JobManager()
+# Separate single worker for URL downloads (network-bound, low RAM), so a long
+# download never holds up analysis or exports - and only one download at a time.
+import_manager = JobManager("clippilot-import")

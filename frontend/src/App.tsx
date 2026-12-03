@@ -8,6 +8,7 @@ import { Export } from "./pages/Export"
 import { Settings } from "./pages/Settings"
 import { AnalysisConfirm } from "./pages/AnalysisConfirm"
 import { History } from "./pages/History"
+import { Projects } from "./pages/Projects"
 
 function App() {
   return (
@@ -15,6 +16,7 @@ function App() {
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
+          <Route path="/projects" element={<Projects />} />
           <Route path="/upload" element={<Upload />} />
           <Route path="/clip-finder" element={<ClipFinder />} />
           <Route path="/clip-editor" element={<ClipEditor />} />

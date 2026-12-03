@@ -134,6 +134,10 @@ WHISPER_DEVICE = "cpu"             # Always use CPU
 WHISPER_MODELS_DIR = MODELS_DIR / "whisper"
 
 # Video processing limits
+# Contact address sent when importing videos from links (Wikimedia and
+# others ask automated tools to identify themselves with a contact URL)
+CONTACT_URL = os.getenv("CLIPPILOT_CONTACT_URL", "https://github.com/smiler36000/smiler36000").strip()
+
 MAX_VIDEO_SIZE = 2 * 1024 * 1024 * 1024   # 2GB maximum for 8 GB RAM systems
 MAX_CLIP_DURATION = 60         # Maximum clip duration in seconds
 MIN_CLIP_DURATION = 15         # Minimum clip duration in seconds

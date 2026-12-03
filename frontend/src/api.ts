@@ -32,6 +32,8 @@ export interface Project {
   total_duration: number
   latest_job: Pick<JobStatus, "job_id" | "status" | "progress" | "message"> | null
   source: ProjectSource | null
+  /** first video's id, for thumbnails */
+  cover_video_id?: number | null
   videos?: VideoInfo[]
   video?: VideoInfo | null
 }
@@ -39,7 +41,7 @@ export interface Project {
 export interface ProjectSource {
   type: string
   url: string
-  video_id: string
+  video_id: string | null
   title: string | null
 }
 
@@ -62,6 +64,8 @@ export interface Clip {
   reasons?: string[]
   /** speakers in the clip (only when speaker detection ran) */
   speakers?: number | null
+  /** keyword-based categories: funny, educational, emotional, storytelling */
+  categories?: string[]
   warning?: string
 }
 
@@ -203,6 +207,8 @@ export interface CaptionOptions {
   text_color: string
   accent_color: string
   speaker_colors?: boolean
+  /** a font shipped with Windows; null = the style's own font */
+  font?: string | null
 }
 
 export interface CaptionWord {
@@ -294,6 +300,7 @@ export interface Settings {
   brand_kit_id: string | null
   detect_speakers: boolean
   caption_styles?: Record<CaptionStyle, string>
+  caption_fonts?: string[]
   info?: Record<string, string>
 }
 
@@ -346,6 +353,32 @@ export interface ExportOptions {
 
 export interface BatchExportItem extends ExportStatus {
   clip_title: string | null
+}
+
+export interface UrlCheck {
+  ok: boolean
+  error?: string
+  url?: string
+  host?: string
+  kind?: "licensed" | "own"
+  site?: string | null
+  needs_permission?: boolean
+  licensed_sites?: string[]
+}
+
+export interface UrlImportStatus {
+  import_id: number
+  url: string
+  host: string
+  kind: "licensed" | "own"
+  site: string | null
+  status: "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
+  progress: number
+  bytes_done: number
+  bytes_total: number | null
+  file_name: string | null
+  message: string | null
+  project_id: number | null
 }
 
 export interface UploadResult {
@@ -521,6 +554,15 @@ export const api = {
   downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
 
   videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
+  videoThumbUrl: (videoId: number) => `/api/media/videos/${videoId}/thumbnail.jpg`,
+  clipThumbUrl: (clip: { id: number; start_time: number }) => `/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`,
+
+  /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
+  checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
+  importUrl: (url: string, permission_confirmed: boolean) =>
+    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed })),
+  urlImportStatus: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}`),
+  cancelUrlImport: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}/cancel`, { method: "POST" }),
 
   /** Checks a YouTube link and looks up its public title. Never downloads anything. */
   validateYoutube: (url: string, lookup = true) =>

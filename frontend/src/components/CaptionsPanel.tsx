@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { Captions, Eye, FileText, Loader2, RotateCcw, Save, AlertCircle } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Toggle, Badge } from "./ui"
+import { CaptionLivePreview } from "./CaptionLivePreview"
 import { api, errorMessage, type AspectRatio, type CaptionOptions, type CaptionStyle, type CaptionWord, type ReframeMode } from "../api"
 
 const STYLE_HINTS: Record<CaptionStyle, string> = {
@@ -43,8 +44,13 @@ export const CaptionsPanel = ({
   const [preview, setPreview] = useState<{ url: string; seconds: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [speakerCount, setSpeakerCount] = useState(0)
+  const [fonts, setFonts] = useState<string[]>([])
 
   useEffect(() => {
+    api
+      .getSettings()
+      .then((s) => setFonts(s.caption_fonts ?? []))
+      .catch(() => undefined)
     api
       .clipSpeakers(clipId)
       .then((sp) => setSpeakerCount(sp.detected ? sp.count : 0))
@@ -120,7 +126,7 @@ export const CaptionsPanel = ({
     }
   }
 
-  const select = "w-full bg-slate-900 border border-slate-600 rounded-lg px-3 py-2 text-slate-100 text-sm outline-none"
+  const select = "field"
 
   return (
     <Card>
@@ -134,6 +140,10 @@ export const CaptionsPanel = ({
         <Toggle label="Burn in captions" checked={enabled} onChange={onEnabledChange} />
 
         <div className={enabled ? "" : "opacity-40 pointer-events-none"}>
+          <div className="rounded-xl bg-slate-950 border border-white/[0.06] p-4 mb-4">
+            <CaptionLivePreview options={options} words={words} aspect={aspect} poster={api.clipThumbUrl({ id: clipId, start_time: words[0]?.start ?? 0 })} />
+          </div>
+          <p className="label">Presets</p>
           <div className="grid grid-cols-2 gap-2 mt-2">
             {(Object.keys(styles) as CaptionStyle[]).map((s) => (
               <button
@@ -145,7 +155,25 @@ export const CaptionsPanel = ({
                   (options.style === s ? "bg-purple-600/20 border-purple-500 text-white" : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500")
                 }
               >
-                <span className="text-sm font-medium">{styles[s]}</span>
+                <span
+                  className="text-sm font-bold block"
+                  style={{
+                    color: s === "bold" ? options.accent_color : "#fff",
+                    textTransform: s === "bold" ? "uppercase" : undefined,
+                    fontWeight: s === "minimal" ? 500 : 800,
+                    background: s === "boxed" ? "rgba(0,0,0,.55)" : undefined,
+                    display: "inline-block",
+                    padding: s === "boxed" ? "0 4px" : 0,
+                  }}
+                >
+                  {s === "highlight" ? (
+                    <>
+                      {styles[s].split(" ")[0]} <span style={{ color: options.accent_color }}>{styles[s].split(" ").slice(1).join(" ")}</span>
+                    </>
+                  ) : (
+                    styles[s]
+                  )}
+                </span>
                 <p className="text-[11px] text-slate-500">{STYLE_HINTS[s]}</p>
               </button>
             ))}
@@ -170,8 +198,29 @@ export const CaptionsPanel = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-2 gap-3 mt-4">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Font</label>
+              <select value={options.font ?? ""} onChange={(e) => set("font", e.target.value || null)} className={select}>
+                <option value="">Style default</option>
+                {fonts.map((f) => (
+                  <option key={f} value={f} style={{ fontFamily: f }}>
+                    {f}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Text colour</label>
+              <div className="flex items-center gap-2">
+                <input type="color" value={options.text_color} onChange={(e) => set("text_color", e.target.value.toUpperCase())} className="w-10 h-9 rounded-lg bg-transparent border border-white/10 cursor-pointer" />
+                <span className="text-xs text-slate-400 font-mono">{options.text_color}</span>
+              </div>
+            </div>
+          </div>
+
           <div className="mt-4">
-            <label className="block text-xs text-slate-400 mb-1">Accent colour (highlighted and key words)</label>
+            <label className="block text-xs text-slate-400 mb-1">Highlight colour (spoken and key words)</label>
             <div className="flex gap-2">
               {ACCENTS.map((c) => (
                 <button
@@ -202,7 +251,7 @@ export const CaptionsPanel = ({
 
           <div className="mt-2 flex flex-wrap gap-2">
             <Button size="sm" variant="secondary" leftIcon={busy === "preview" ? <Loader2 className="w-4 h-4 animate-spin" /> : <Eye className="w-4 h-4" />} onClick={runPreview} disabled={busy !== ""}>
-              {busy === "preview" ? "Rendering preview…" : "Preview captions"}
+              {busy === "preview" ? "Rendering with FFmpeg…" : "Render exact preview"}
             </Button>
             <Button size="sm" variant="outline" leftIcon={<FileText className="w-4 h-4" />} onClick={() => setEditing((v) => !v)}>
               {editing ? "Hide text editor" : "Edit caption text"}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react"
 import { Save, AlertCircle, CheckCircle2 } from "lucide-react"
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Toggle, SkeletonText } from "../components/ui"
+import { PageHeader, Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Toggle, SkeletonText } from "../components/ui"
 import { api, errorMessage, type AspectRatio, type Quality, type Resolution, type Settings as SettingsT } from "../api"
 import { BrandKitPanel } from "../components/BrandKitPanel"
 
@@ -61,12 +61,24 @@ export const Settings = () => {
   }
 
   return (
-    <div className="text-slate-50 pb-8 max-w-4xl">
-      <h1 className="text-3xl font-bold tracking-tight">Settings</h1>
+    <div className="pb-8 max-w-4xl">
+      <PageHeader title="Settings" subtitle="Defaults for analysis, captions and exports. Saved to settings.json in ClipPilotData on D:." />
+      <nav className="flex gap-2 overflow-x-auto pb-2 mb-6 sticky top-0 z-10 bg-slate-950/90 backdrop-blur py-2">
+          <a href="#ai" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">AI Transcription</a>
+          <a href="#detection" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Clip Detection</a>
+          <a href="#export" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Export Defaults</a>
+          <a href="#format" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Export Format</a>
+          <a href="#audio" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Pauses & Audio</a>
+          <a href="#captions" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Caption Defaults</a>
+          <a href="#storage" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">System</a>
+          <a href="#brand" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Brand kits</a>
+      </nav>
+      <div className="hidden">
       <p className="text-slate-400 mt-1 mb-8">Saved to settings.json in your ClipPilotData folder</p>
+      </div>
 
       <form onSubmit={save} className="space-y-6">
-        <Card>
+        <Card id="ai" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>AI Transcription</CardTitle>
             <CardDescription>Whisper runs locally on the CPU. A new model downloads once on first use.</CardDescription>
@@ -100,7 +112,7 @@ export const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="detection" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>Clip Detection</CardTitle>
             <CardDescription>Applied the next time a video is analysed</CardDescription>
@@ -115,7 +127,7 @@ export const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="export" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>Export Defaults</CardTitle>
             <CardDescription>Pre-selected in the Clip Editor; you can change them per clip</CardDescription>
@@ -166,7 +178,7 @@ export const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="format" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>Export Format</CardTitle>
             <CardDescription>Defaults for exports; each export can change them</CardDescription>
@@ -200,7 +212,7 @@ export const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="audio" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>Pauses &amp; Audio</CardTitle>
             <CardDescription>Defaults for exports; each export can change them in the Clip Editor</CardDescription>
@@ -226,7 +238,7 @@ export const Settings = () => {
           </CardContent>
         </Card>
 
-        <Card>
+        <Card id="captions" className="scroll-mt-6">
           <CardHeader>
             <CardTitle>Caption Defaults</CardTitle>
             <CardDescription>Used for new clips; each clip can change them in the Clip Editor</CardDescription>
@@ -280,7 +292,7 @@ export const Settings = () => {
         </Card>
 
         {s.info && (
-          <Card>
+          <Card id="storage" className="scroll-mt-6">
             <CardHeader>
               <CardTitle>System</CardTitle>
               <CardDescription>Where ClipPilot keeps its files (set in .env)</CardDescription>
@@ -316,7 +328,7 @@ export const Settings = () => {
         </div>
       </form>
 
-      <div className="mt-8">
+      <div className="mt-8 scroll-mt-6" id="brand">
         <BrandKitPanel />
       </div>
     </div>
