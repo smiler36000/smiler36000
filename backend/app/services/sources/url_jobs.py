@@ -88,9 +88,30 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         project.video_count = 1
         project.total_duration = probe.get("duration") or 0.0
         imp.project_id = project.id
+        if imp.auto_analyze:
+            # "Get Clips" was pressed: queue the analysis right away
+            from app.database import ProcessingJob
+            from app.services.pipeline import process_options
+            from app.settings_store import LENGTH_PRESETS
+            from app.utils.job_manager import job_manager
+
+            job = ProcessingJob(project_id=project.id, job_type="analysis", status="pending", progress=0,
+                                message="Waiting in queue")
+            db.add(job)
+            project.status = "queued"
+            db.flush()
+            if imp.length_preset in LENGTH_PRESETS:
+                preset = LENGTH_PRESETS[imp.length_preset]
+                process_options[job.id] = {"durations": {k: v for k, v in preset.items() if k != "label"}}
+            queued_job = job.id
+        else:
+            queued_job = None
         imp.status, imp.completed_at = "completed", utcnow()
         imp.message = f"Imported {got / 1024 ** 2:.1f} MB" + (f" from {info['site']}" if info.get("site") else "")
         db.commit()
+        if queued_job:
+            from app.utils.job_manager import job_manager
+            job_manager.submit("process", queued_job)
         logger.info(f"URL import {import_id}: {got} bytes from {info.get('final_host')} -> project {project.id}")
     except ui.ImportCancelled:
         db.rollback()

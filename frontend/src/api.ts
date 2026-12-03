@@ -559,8 +559,9 @@ export const api = {
 
   /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
-  importUrl: (url: string, permission_confirmed: boolean) =>
-    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed })),
+  /** auto_analyze: start AI analysis as soon as the video is in ("Get clips") */
+  importUrl: (url: string, permission_confirmed: boolean, auto_analyze = false, length_preset: LengthPreset | null = null) =>
+    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed, auto_analyze, length_preset })),
   urlImportStatus: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}`),
   cancelUrlImport: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}/cancel`, { method: "POST" }),
 

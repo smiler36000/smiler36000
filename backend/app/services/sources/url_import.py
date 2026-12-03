@@ -123,12 +123,30 @@ def normalise_host(raw: Optional[str]) -> str:
     return host
 
 
+def share_link_to_direct(url: str) -> str:
+    """Official direct-download form of Dropbox / Google Drive share links.
+    (The user's own files; large Drive files show a virus-scan page that
+    can't be passed automatically.)"""
+    import re as _re
+    parts = urlsplit(url.strip())
+    host = (parts.hostname or "").lower()
+    if host in ("www.dropbox.com", "dropbox.com"):
+        q = _re.sub(r"(^|&)dl=0", r"\1dl=1", parts.query) if "dl=" in parts.query else (parts.query + "&dl=1" if parts.query else "dl=1")
+        return urlunsplit(("https", host, parts.path, q, ""))
+    if host == "drive.google.com":
+        m = _re.search(r"/file/d/([A-Za-z0-9_-]{10,})", parts.path) or _re.search(r"(?:^|&)id=([A-Za-z0-9_-]{10,})", parts.query)
+        if m:
+            return f"https://drive.usercontent.google.com/download?id={m.group(1)}&export=download"
+    return url
+
+
 def classify(url: str) -> Dict[str, Any]:
     """Check a link WITHOUT any network access.
     Returns {"url", "host", "kind": "licensed"|"own", "site"}; raises UrlImportError."""
     url = (url or "").strip()
     if not url:
         raise UrlImportError("Paste a link to a video file")
+    url = share_link_to_direct(url)
     if len(url) > MAX_URL_LENGTH:
         raise UrlImportError("The link is too long")
     if any(ord(c) < 33 or ord(c) == 127 for c in url):
@@ -149,8 +167,9 @@ def classify(url: str) -> Dict[str, Any]:
     host = normalise_host(parts.hostname)
     platform = _suffix_match(host, BLOCKED_PLATFORMS)
     if platform:
-        hint = (" For YouTube, download your own video from YouTube Studio or Google Takeout and use "
-                "'From YouTube' on the Upload page." if platform == "YouTube" else
+        hint = (" YouTube only lets videos be downloaded through its own apps, and its API gives titles and "
+                "thumbnails, never the video. For your own video: download it in YouTube Studio, put it in your "
+                "Dropbox or Google Drive, and paste that share link here." if platform == "YouTube" else
                 " Download the video with the platform's own tools (if it allows that) and upload the file.")
         raise UrlImportError(f"{platform} links can't be imported: its terms don't allow downloading videos "
                              f"this way.{hint}")

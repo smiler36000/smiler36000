@@ -7,6 +7,8 @@ single YouTube video, its public title (via oEmbed, if available), and the
 official places where the owner can download it.
 """
 
+from typing import Optional
+
 from fastapi import APIRouter
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
@@ -61,13 +63,16 @@ from app.utils.job_manager import import_manager  # noqa: E402
 class UrlRequest(BaseModel):
     url: str
     permission_confirmed: bool = False
+    # "Get Clips": analyse automatically once the video is in
+    auto_analyze: bool = False
+    length_preset: Optional[str] = None
 
 
 def import_to_dict(i: UrlImport) -> dict:
     return {
         "import_id": i.id, "url": i.url, "host": i.host, "kind": i.kind, "site": i.site,
         "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
-        "file_name": i.file_name, "message": i.message, "project_id": i.project_id,
+        "file_name": i.file_name, "message": i.message, "project_id": i.project_id, "auto_analyze": bool(i.auto_analyze),
         "created_at": i.created_at, "completed_at": i.completed_at,
     }
 
@@ -98,6 +103,8 @@ def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
         raise HTTPException(status_code=409, detail="This link is already being imported")
     imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
                     permission_confirmed=bool(body.permission_confirmed), status="pending",
+                    auto_analyze=bool(body.auto_analyze),
+                    length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
                     message="Waiting in the import queue")
     db.add(imp)
     db.commit()

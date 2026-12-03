@@ -175,6 +175,9 @@ class UrlImport(Base):
     file_name = Column(String(200), nullable=True)
     message = Column(Text, nullable=True)
     project_id = Column(Integer, nullable=True)          # set when finished (no FK: project may be deleted)
+    # "Get Clips": start analysis as soon as the video is in (the click is the approval)
+    auto_analyze = Column(Boolean, default=False, nullable=False)
+    length_preset = Column(String(10), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -244,6 +247,10 @@ _ADDED_COLUMNS = {
         "audio_features": "JSON",
         "speaker_segments": "JSON",
         "speaker_info": "JSON",
+    },
+    "url_imports": {
+        "auto_analyze": "BOOLEAN NOT NULL DEFAULT 0",
+        "length_preset": "VARCHAR(10)",
     },
 }
 
