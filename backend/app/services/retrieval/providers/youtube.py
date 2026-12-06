@@ -15,8 +15,6 @@ file and never pretends that metadata is content.
 
 from __future__ import annotations
 
-from typing import Optional
-
 from app.services.retrieval.base import Inspection, ProviderInfo, ProviderUnavailable
 from app.services.retrieval.providers.common import build_inspection, host_is, host_of, host_under
 from app.services.sources.youtube import (
@@ -77,6 +75,7 @@ def inspect(url: str, lookup: bool = True) -> Inspection:
             site=None,
             retrievable=False,
             error=str(e),
+            needs_permission=False,
             details={
                 "youtube": {
                     "metadata_status": "invalid_link",
@@ -106,6 +105,7 @@ def inspect(url: str, lookup: bool = True) -> Inspection:
         site=None,
         retrievable=False,
         error=EXPLANATION,
+        needs_permission=False,
         message=message,
         metadata=metadata or {},
         details={

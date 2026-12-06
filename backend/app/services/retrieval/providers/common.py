@@ -61,6 +61,7 @@ def build_inspection(
     error: Optional[str] = None,
     details: Optional[dict] = None,
     metadata: Optional[dict] = None,
+    needs_permission: Optional[bool] = None,
 ) -> Inspection:
     return Inspection(
         provider=provider,
@@ -71,7 +72,7 @@ def build_inspection(
         host=host,
         kind=kind,
         site=site,
-        needs_permission=permission_needed(kind),
+        needs_permission=permission_needed(kind) if needs_permission is None else needs_permission,
         message=message,
         error=error,
         metadata=metadata or {},

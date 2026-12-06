@@ -49,7 +49,7 @@ def inspect(url: str, lookup: bool = True) -> Inspection:
             provider_name="Unsupported platform" if platform != "blocked" else INFO.name,
             method="not_supported" if platform != "blocked" else INFO.method,
             url=(url or "").strip(), host=host, kind="own", site=None,
-            retrievable=False, error=text,
+            retrievable=False, error=text, needs_permission=False,
         )
     return build_inspection(
         provider=INFO.id,

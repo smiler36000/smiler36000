@@ -355,14 +355,35 @@ export interface BatchExportItem extends ExportStatus {
   clip_title: string | null
 }
 
+export interface YouTubeSourceInfo {
+  video_id: string
+  canonical_url: string
+  is_short: boolean
+  playlist_ignored: boolean
+  metadata: YouTubeMetadata | null
+  metadata_status: string
+  metadata_retrieved: boolean
+  content_retrieved: false
+  content_status: "unavailable_by_policy" | string
+  official_links: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
+}
+
 export interface UrlCheck {
   ok: boolean
-  error?: string
+  error?: string | null
+  message?: string | null
   url?: string
   host?: string
   kind?: "licensed" | "own"
   site?: string | null
   needs_permission?: boolean
+  /** Which modular retrieval provider recognised the link. */
+  provider?: string
+  provider_name?: string
+  method?: string
+  /** False for YouTube: metadata may work, but no authorised API returns the file. */
+  retrievable?: boolean
+  youtube?: YouTubeSourceInfo
   licensed_sites?: string[]
 }
 
@@ -372,6 +393,8 @@ export interface UrlImportStatus {
   host: string
   kind: "licensed" | "own"
   site: string | null
+  provider: string | null
+  retrieval_method: string | null
   status: "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
   progress: number
   bytes_done: number

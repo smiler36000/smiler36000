@@ -42,6 +42,36 @@ The end-to-end test needs the backend running and a video with speech:
 - Video encoding uses the best H.264 encoder that works on this PC (`h264_qsv` here). The bundled FFmpeg is an LGPL build without libx264.
 - API docs are at http://127.0.0.1:8000/docs. The older sections below describe the original setup and are partly out of date.
 
+## 🔗 Video URL retrieval (paste → clips)
+
+The main screen is URL-first: paste a supported link, choose a clip length, and press **Get clips**. ClipPilot validates the link, retrieves the real video file through the safe downloader, runs FFprobe, starts Whisper + clip detection, and opens the Clip Finder.
+
+Supported providers (modular, in `backend/app/services/retrieval/`):
+
+| Provider | What works | Notes |
+|---|---|---|
+| Direct HTTPS video | MP4 / MOV / MKV / WebM | Must be a file URL; you confirm you own it or have permission. |
+| Google Drive | Public file share links (`/file/d/<id>/view`, `open?id=`, `uc?id=`) | File must be shared with “Anyone with the link”; ClipPilot never signs in. `resourcekey` is preserved. |
+| Dropbox | Public file share links (`/s/…`, `/scl/fi/…`) | Uses Dropbox's `dl=1` form and keeps `rlkey`/`st`. |
+| Wikimedia Commons | Direct files and `File:` pages | File pages use Commons' official `Special:Redirect/file` endpoint. |
+| Internet Archive | Direct files and `/details/<id>` item pages | Item pages are resolved through the official metadata API; a real video file is selected. |
+| Pexels / Pixabay / NASA | Direct file links | Marked as free-licence sources; check the individual licence before publishing. |
+| YouTube | Public metadata only (title/channel via official oEmbed) | **No video file is retrieved.** YouTube's official APIs do not expose media streams, and ClipPilot does not bypass that. The UI distinguishes “metadata retrieved” from “video retrieved” and points owners to YouTube Studio / Google Takeout. |
+
+No YouTube downloader, `yt-dlp`, cookies, login, DRM or platform restriction bypass is used. TikTok, Instagram, Facebook, X, Twitch, Vimeo and Dailymotion links are refused with an explanation.
+
+Provider code lives in `backend/app/services/retrieval/providers/`; the shared SSRF-safe streaming downloader, size limit (2 GB), redirect re-checking, signature check and FFprobe validation are in `backend/app/services/sources/url_import.py`. Downloads run one at a time on a separate worker; cancellation and failure remove `.part` files. Duplicate active imports are rejected.
+
+Full URL end-to-end test (backend must be running):
+
+```powershell
+.\venv\Scripts\python.exe tests\e2e_url_retrieval.py
+```
+
+The default source is a public-domain NASA interview on Wikimedia Commons. The test verifies actual retrieval (not metadata), FFprobe, Whisper, clip detection, preview image, export/download, cancellation and temp-file cleanup. It deletes its project unless `--keep` is used.
+
+See `URL_RETRIEVAL_REPORT.md` for the implementation and test report.
+
 ## ⚠️ Important: Paid APIs Not Required
 
 ClipPilot AI runs entirely locally. No API keys, no cloud subscriptions, no external AI services required.

@@ -1,10 +1,16 @@
-"""Video source API: YouTube link validation and public metadata.
+"""Video source API: provider discovery and URL import.
 
-POST /api/sources/youtube/validate  {"url": "...", "lookup": true}
+GET  /api/sources/providers            supported providers + capabilities
+POST /api/sources/url/check            identify a link; downloads nothing
+POST /api/sources/url/import           queue an actual retrieval
+GET  /api/sources/url/imports          recent imports
+GET  /api/sources/url/imports/{id}     import status
+POST /api/sources/url/imports/{id}/cancel
+POST /api/sources/youtube/validate     YouTube link + public metadata only
 
-Nothing is downloaded. The response tells the UI whether the link is a
-single YouTube video, its public title (via oEmbed, if available), and the
-official places where the owner can download it.
+``/url/check`` returns ``retrievable: false`` for YouTube (with public
+metadata) because no authorised YouTube API returns the media file.  The
+other providers return a real video through the shared safe downloader.
 """
 
 import threading
