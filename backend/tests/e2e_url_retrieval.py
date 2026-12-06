@@ -186,7 +186,7 @@ if code == 200:
     id2 = imp2["import_id"]
     call("POST", f"/api/sources/url/imports/{id2}/cancel")
     st2, _ = wait_import(id2, timeout=120)
-    check(st2["status"] in ("cancelled", "failed", "completed"), "cancelled import has a clear status", st2["status"])
+    check(st2["status"] == "cancelled", "cancelled import reports cancelled", st2["status"])
     if st2.get("project_id") and st2["status"] == "completed":
         created.append(st2["project_id"])
     after_parts = set(UPLOADS_DIR.glob("*.part.download"))

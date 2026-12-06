@@ -40,6 +40,10 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         db.commit()
 
         resp, conn, final_url, info = ui.open_video(imp.url, allow_own=imp.permission_confirmed)
+        # Cancel may have been pressed while the connection was being opened
+        # (DNS/TLS can take a while); don't start downloading after that.
+        if cancel.is_set():
+            raise ui.ImportCancelled()
         UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
         size, _ctype = ui.check_headers(resp, MAX_VIDEO_SIZE, str(UPLOADS_DIR))
         imp.bytes_total = size
@@ -66,6 +70,8 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             probe = probe_video(part)
         except FFmpegError as e:
             raise ui.UrlImportError(f"The downloaded file isn't a readable video: {e}")
+        if cancel.is_set():
+            raise ui.ImportCancelled()
         if not probe.get("width"):
             raise ui.UrlImportError("The downloaded file has no video stream")
 
@@ -131,10 +137,18 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         _finish(db, import_id, "cancelled", "Cancelled by user")
     except ui.UrlImportError as e:
         db.rollback()
+        # A failed connection/download after the user pressed Cancel is a
+        # cancellation, not a failure: report it as such.
+        if cancel.is_set():
+            _finish(db, import_id, "cancelled", "Cancelled by user")
+            return
         logger.warning(f"URL import {import_id} refused/failed: {e}")
         _finish(db, import_id, "failed", str(e))
     except Exception as e:
         db.rollback()
+        if cancel.is_set():
+            _finish(db, import_id, "cancelled", "Cancelled by user")
+            return
         logger.exception(f"URL import {import_id} failed")
         _finish(db, import_id, "failed", f"Import failed: {str(e)[:300]}")
     finally:

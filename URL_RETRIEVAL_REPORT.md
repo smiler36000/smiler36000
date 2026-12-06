@@ -61,9 +61,21 @@ All providers eventually use the existing shared downloader in
 - Downloads remain on the separate single import worker; analyses/exports use the existing single worker. No two heavy jobs compete for RAM.
 - Duplicate active imports are blocked under a lock.
 - Cancellation during download or checking removes the `.part` file.
+- A cancel pressed while the connection is still opening is now reported as **cancelled** (not “failed” if the socket later times out); the worker refuses to start downloading or create a project after a cancel.
 - A cancel/crash after FFprobe but before the project commit removes the final upload file.
 - Startup cleanup already removes `*.part.*`; this was verified.
 - Nothing is written to C:; uploads/temp/exports/models remain under `D:\CLIP PLOTAI\ClipPilotData`.
+
+### Clip detection
+
+The pipeline uses the existing local detector (`backend/app/services/ai/clip_detection/v2.py`) after Whisper:
+
+- Sentences are rebuilt from word timestamps, so clips start at the beginning of a sentence and end at the end of one (punctuation, long pauses and a length cap).
+- Each candidate window is scored locally: transcript signals (questions, hooks, surprise, storytelling, emotion, reactions), opening hook, clean ending/takeaway, duration, loudness energy relative to the video, speaking pace, optional topic coherence (local MiniLM) and optional speaker turns (question-and-answer bonus; penalty when a clip opens on an answer whose question is cut off).
+- Mid-thought starters (“And…”, “So…”) are only used when nothing better fits; weak filler below 40% of the best score is dropped.
+- Every clip keeps its actual transcript text and a title derived from its first spoken sentence. No statement or event is invented.
+- Per-run presets still override the window: Auto, 15–30 s, 30–60 s, 60–90 s.
+
 
 ### Frontend
 
@@ -161,7 +173,7 @@ Default source: public-domain NASA interview on Wikimedia Commons (16.0 MB, 140.
 - clip thumbnail rendered as JPEG;
 - clip edited/approved;
 - 9:16 MP4 export completed in ~41 s, 5,291,318 bytes, downloaded successfully;
-- second import cancelled; no `.part.download` file left;
+- second import cancelled; status `cancelled` and no `.part.download` file left;
 - created project deleted afterwards.
 
 ### YouTube live check
