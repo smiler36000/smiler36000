@@ -7,6 +7,7 @@ single YouTube video, its public title (via oEmbed, if available), and the
 official places where the owner can download it.
 """
 
+import threading
 from typing import Optional
 
 from fastapi import APIRouter
@@ -56,8 +57,12 @@ from fastapi import Depends, HTTPException  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from app.database import UrlImport, get_db  # noqa: E402
-from app.services.sources import url_import as ui  # noqa: E402
+from app.services.retrieval import inspect_source, prepare_import, provider_catalog  # noqa: E402
+from app.services.retrieval.base import ProviderUnavailable, RetrievalError  # noqa: E402
 from app.utils.job_manager import import_manager  # noqa: E402
+
+# Two simultaneous "Get clips" requests must not create duplicate downloads.
+_import_lock = threading.Lock()
 
 
 class UrlRequest(BaseModel):
@@ -66,49 +71,59 @@ class UrlRequest(BaseModel):
     # "Get Clips": analyse automatically once the video is in
     auto_analyze: bool = False
     length_preset: Optional[str] = None
+    # YouTube public metadata lookup (never fetches the video)
+    lookup: bool = True
 
 
 def import_to_dict(i: UrlImport) -> dict:
     return {
         "import_id": i.id, "url": i.url, "host": i.host, "kind": i.kind, "site": i.site,
+        "provider": i.provider, "retrieval_method": i.retrieval_method,
         "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
         "file_name": i.file_name, "message": i.message, "project_id": i.project_id, "auto_analyze": bool(i.auto_analyze),
         "created_at": i.created_at, "completed_at": i.completed_at,
     }
 
 
+@router.get("/providers")
+def list_sources():
+    """Supported retrieval providers and whether they return an actual video."""
+    return {"providers": provider_catalog()}
+
+
 @router.post("/url/check")
 def check_url(body: UrlRequest):
-    """Checks the link only (format, https, platform rules). Nothing is downloaded."""
-    try:
-        info = ui.classify(body.url)
-    except ui.UrlImportError as e:
-        return {"ok": False, "error": str(e)}
-    return {"ok": True, "url": info["url"], "host": info["host"], "kind": info["kind"], "site": info["site"],
-            "needs_permission": info["kind"] == "own",
-            "licensed_sites": sorted(set(ui.LICENSED_SITES.values()))}
+    """Identify the link and report whether a real video can be retrieved.
+
+    This makes no video download.  YouTube returns its public metadata with
+    ``retrievable: false`` because no authorised YouTube API returns the file.
+    """
+    return inspect_source(body.url, lookup=body.lookup)
 
 
 @router.post("/url/import")
 def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
     try:
-        info = ui.classify(body.url)
-    except ui.UrlImportError as e:
+        info = prepare_import(body.url, permission_confirmed=bool(body.permission_confirmed))
+    except ProviderUnavailable as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if info["kind"] == "own" and not body.permission_confirmed:
-        raise HTTPException(status_code=400, detail="Confirm that you own this video or have permission to download it")
-    active = db.query(UrlImport).filter(UrlImport.url == info["url"],
-                                        UrlImport.status.in_(["pending", "downloading", "checking"])).first()
-    if active:
-        raise HTTPException(status_code=409, detail="This link is already being imported")
-    imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
-                    permission_confirmed=bool(body.permission_confirmed), status="pending",
-                    auto_analyze=bool(body.auto_analyze),
-                    length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
-                    message="Waiting in the import queue")
-    db.add(imp)
-    db.commit()
-    db.refresh(imp)
+    except RetrievalError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    with _import_lock:
+        active = db.query(UrlImport).filter(UrlImport.url == info["url"],
+                                            UrlImport.status.in_(["pending", "downloading", "checking"])).first()
+        if active:
+            raise HTTPException(status_code=409, detail="This link is already being imported")
+        imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"] or None,
+                        provider=info["provider"], retrieval_method=info["method"],
+                        permission_confirmed=bool(body.permission_confirmed), status="pending",
+                        auto_analyze=bool(body.auto_analyze),
+                        length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
+                        message="Waiting in the import queue")
+        db.add(imp)
+        db.commit()
+        db.refresh(imp)
     import_manager.submit("url_import", imp.id)
     return import_to_dict(imp)
 

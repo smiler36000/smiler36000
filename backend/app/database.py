@@ -167,6 +167,8 @@ class UrlImport(Base):
     host = Column(String(255), nullable=False)
     kind = Column(String(20), nullable=False)            # licensed | own
     site = Column(String(100), nullable=True)            # e.g. "Wikimedia Commons"
+    provider = Column(String(30), nullable=True)         # e.g. "google_drive"
+    retrieval_method = Column(String(40), nullable=True) # e.g. "public_share_link"
     permission_confirmed = Column(Boolean, default=False, nullable=False)
     status = Column(String(30), default="pending", nullable=False)   # pending/downloading/checking/completed/failed/cancelled
     progress = Column(Integer, default=0, nullable=False)
@@ -251,6 +253,8 @@ _ADDED_COLUMNS = {
     "url_imports": {
         "auto_analyze": "BOOLEAN NOT NULL DEFAULT 0",
         "length_preset": "VARCHAR(10)",
+        "provider": "VARCHAR(30)",
+        "retrieval_method": "VARCHAR(40)",
     },
 }
 

@@ -55,6 +55,9 @@ LICENSED_SITES = {
     # host suffix: display name
     "archive.org": "Internet Archive",
     "upload.wikimedia.org": "Wikimedia Commons",
+    # A Commons file page is redirected to upload.wikimedia.org; Commons only
+    # hosts freely licensed/public-domain media.
+    "commons.wikimedia.org": "Wikimedia Commons",
     "images-assets.nasa.gov": "NASA Image and Video Library",
     "pexels.com": "Pexels",
     "pixabay.com": "Pixabay",
@@ -124,8 +127,15 @@ def normalise_host(raw: Optional[str]) -> str:
 
 
 def share_link_to_direct(url: str) -> str:
-    """Official direct-download form of Dropbox / Google Drive share links."""
+    """Official direct-download form of Dropbox / Google Drive share links.
+
+    Handles the normal Drive ``/file/d/<id>/view`` links and the older
+    ``open?id=`` / ``uc?id=`` forms.  A Drive ``resourcekey`` is preserved:
+    without it Google returns 403 for links created with a resource key.
+    """
     import re as _re
+    from urllib.parse import parse_qs, urlencode
+
     parts = urlsplit(url.strip())
     host = (parts.hostname or "").lower()
     if host in ("www.dropbox.com", "dropbox.com", "drive.google.com", "docs.google.com"):
@@ -134,12 +144,27 @@ def share_link_to_direct(url: str) -> str:
         if host == "docs.google.com":
             raise UrlImportError("That's a Google Docs link, not a video. Share the video file from Google Drive instead.")
     if host in ("www.dropbox.com", "dropbox.com"):
+        # dl=1 is Dropbox's documented direct-download switch. Keep rlkey/st
+        # because newer shared links refuse to resolve without them.
         q = _re.sub(r"(^|&)dl=0", r"\1dl=1", parts.query) if "dl=" in parts.query else (parts.query + "&dl=1" if parts.query else "dl=1")
         return urlunsplit(("https", host, parts.path, q, ""))
     if host == "drive.google.com":
-        m = _re.search(r"/file/d/([A-Za-z0-9_-]{10,})", parts.path) or _re.search(r"(?:^|&)id=([A-Za-z0-9_-]{10,})", parts.query)
+        file_id = None
+        m = _re.search(r"/file/d/([A-Za-z0-9_-]{10,})", parts.path)
         if m:
-            return f"https://drive.usercontent.google.com/download?id={m.group(1)}&export=download"
+            file_id = m.group(1)
+        else:
+            qs = parse_qs(parts.query)
+            file_id = (qs.get("id") or [None])[0]
+        if file_id:
+            params = {"id": file_id, "export": "download"}
+            resource_key = (parse_qs(parts.query).get("resourcekey") or [None])[0]
+            if resource_key:
+                params["resourcekey"] = resource_key
+            return "https://drive.usercontent.google.com/download?" + urlencode(params)
+    if host == "drive.usercontent.google.com":
+        # Already the direct endpoint; normalise to https and drop fragments.
+        return urlunsplit(("https", host, parts.path, parts.query, ""))
     return url
 
 
@@ -297,7 +322,12 @@ def open_video(url: str, allow_own: bool, resolver: Callable = socket.getaddrinf
 
 
 def _is_share_host(host: str) -> bool:
-    return host.endswith("google.com") or host.endswith("dropbox.com") or host.endswith("dropboxusercontent.com")
+    # Use a dot boundary: notgoogle.com must not be treated as Google.
+    return _suffix_match(host, {
+        "google.com": "Google",
+        "dropbox.com": "Dropbox",
+        "dropboxusercontent.com": "Dropbox",
+    }) is not None
 
 
 def _share_page_next(host: str, page: str, current: str) -> str:
@@ -314,7 +344,8 @@ def _share_page_next(host: str, page: str, current: str) -> str:
         if form:
             action = _html.unescape(form.group(1))
             fields = re.findall(r'<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(2), re.I)
-            if not urlsplit(action).hostname or not urlsplit(action).hostname.endswith("google.com"):
+            action_host = (urlsplit(action).hostname or "").lower()
+            if not (action_host == "google.com" or action_host.endswith(".google.com")):
                 raise UrlImportError("Google Drive returned an unexpected page")
             from urllib.parse import urlencode
             return action + ("&" if "?" in action else "?") + urlencode([(k, _html.unescape(v)) for k, v in fields])

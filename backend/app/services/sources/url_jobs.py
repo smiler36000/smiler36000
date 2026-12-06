@@ -25,6 +25,8 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
 
     db = SessionLocal()
     part = None
+    final_path = None
+    committed = False
     conn = None
     try:
         imp = db.get(UrlImport, import_id)
@@ -58,6 +60,8 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
 
         imp.status, imp.bytes_done, imp.progress, imp.message = "checking", got, 100, "Checking the video"
         db.commit()
+        if cancel.is_set():
+            raise ui.ImportCancelled()
         try:
             probe = probe_video(part)
         except FFmpegError as e:
@@ -68,12 +72,20 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         final = str(UPLOADS_DIR / f"{name}{ext}")
         os.replace(part, final)
         part = None
+        final_path = final
 
         title = os.path.splitext(imp.file_name or "video")[0].replace("_", " ").strip() or "Imported video"
         project = Project(name=unique_project_name(db, title[:100]), status="uploaded", storage_path="")
         project.source_type = "url"
         project.source_url = imp.url[:500]
-        project.source_title = (f"{info['site']}: " if info.get("site") else "") + (imp.file_name or "")[:250]
+        provider_label = imp.site or {
+            "youtube": "YouTube",
+            "google_drive": "Google Drive",
+            "dropbox": "Dropbox",
+            "internet_archive": "Internet Archive",
+            "wikimedia_commons": "Wikimedia Commons",
+        }.get(imp.provider or "", "")
+        project.source_title = (f"{provider_label}: " if provider_label else "") + (imp.file_name or "")[:250]
         db.add(project)
         db.flush()
         db.add(Video(
@@ -107,8 +119,9 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         else:
             queued_job = None
         imp.status, imp.completed_at = "completed", utcnow()
-        imp.message = f"Imported {got / 1024 ** 2:.1f} MB" + (f" from {info['site']}" if info.get("site") else "")
+        imp.message = f"Imported {got / 1024 ** 2:.1f} MB" + (f" from {provider_label}" if provider_label else "")
         db.commit()
+        committed = True
         if queued_job:
             from app.utils.job_manager import job_manager
             job_manager.submit("process", queued_job)
@@ -130,6 +143,13 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         if part and os.path.exists(part):
             try:
                 os.remove(part)
+            except OSError:
+                pass
+        # A cancel/crash after the probe but before the project was committed
+        # must not leave an orphaned video in the uploads folder.
+        if final_path and not committed and os.path.exists(final_path):
+            try:
+                os.remove(final_path)
             except OSError:
                 pass
         db.close()
