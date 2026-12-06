@@ -1,5 +1,6 @@
-"""Video source helpers: safe HTTP retrieval, URL jobs and YouTube metadata.
+"""YouTube source helpers.
 
-Provider selection lives in :mod:`app.services.retrieval`.  This package
-contains the shared SSRF-safe downloader and the background import job.
+ClipPilot is YouTube-only.  This package validates YouTube links, reads
+public metadata through YouTube's official oEmbed endpoint, and builds the
+official owner-download links.  It never retrieves video or audio streams.
 """

@@ -1,17 +1,27 @@
-"""End-to-end URL retrieval test against a RUNNING backend.
+"""YouTube-only end-to-end test against a RUNNING backend.
 
     cd backend
-    .\\venv\\Scripts\\python.exe tests\\e2e_url_retrieval.py [--url <public-video-url>] [--keep]
+    .\\venv\\Scripts\\python.exe tests\\e2e_url_retrieval.py [--video <file>] [--keep]
 
-The default source is a public-domain NASA interview on Wikimedia Commons
-(140 s, 16 MB).  The test verifies that the link is identified, the actual
-video file is downloaded (not a page/thumbnail), FFprobe reads it, Whisper
-transcribes it, clips are generated, a preview image works, an export
-renders and downloads, and cancellation removes its temporary download.
+What this verifies:
 
-It also checks that YouTube returns public metadata/diagnostic information
-but is never reported as retrieved.  Projects created by the test are
-deleted unless --keep is given.  Exit code 1 if any check fails.
+* the provider catalogue offers YouTube only;
+* watch / youtu.be / shorts / embed links are accepted;
+* non-YouTube links are rejected with a clear message;
+* YouTube is reported as metadata-only: ``retrievable`` and
+  ``content_retrieved`` are false, and no video is ever substituted;
+* ``/api/sources/url/import`` refuses automatic retrieval;
+* the owner-authorized path works: a local file (as downloaded from
+  YouTube Studio or Google Takeout) is uploaded with a validated YouTube
+  link, FFprobe reads it, Whisper transcribes it, clips are detected and an
+  export renders.
+
+If ``--video`` is omitted, the owner-file pipeline is skipped unless
+``ClipPilotData/test_media/talk_h264.mp4`` exists.  The test never claims
+that YouTube content was retrieved: no such authorised retrieval exists.
+
+Projects created by the test are deleted unless ``--keep`` is given.
+Exit code 1 if any check fails.
 """
 
 import argparse
@@ -20,23 +30,24 @@ import sys
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from app.config import UPLOADS_DIR  # noqa: E402
+from app.config import CLIPPILOT_STORAGE  # noqa: E402
 
-DEFAULT_URL = (
-    "https://upload.wikimedia.org/wikipedia/commons/4/4c/"
-    "NASA_Astronaut_Mark_Vande_Hei_on_setting_the_record_for_longest_single_spaceflight_for_an_American.webm"
-)
+VID = "dQw4w9WgXcQ"
+DEFAULT_VIDEO = CLIPPILOT_STORAGE / "test_media" / "talk_h264.mp4"
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--url", default=DEFAULT_URL)
+ap.add_argument("--video", default=str(DEFAULT_VIDEO))
 ap.add_argument("--base", default="http://127.0.0.1:8000")
 ap.add_argument("--keep", action="store_true")
 args = ap.parse_args()
 B = args.base.rstrip("/")
-failures, created = [], []
+VIDEO = Path(args.video)
+failures = []
+created = []
 
 
 def check(ok, label, detail=""):
@@ -45,13 +56,12 @@ def check(ok, label, detail=""):
         failures.append(label)
 
 
-def call(method, path, body=None, raw=False, headers=None, timeout=300):
+def call(method, path, body=None, raw=False):
     data = json.dumps(body).encode() if body is not None else None
-    h = {"Content-Type": "application/json"} if body is not None else {}
-    h.update(headers or {})
-    req = urllib.request.Request(B + path, data=data, method=method, headers=h)
+    headers = {"Content-Type": "application/json"} if body is not None else {}
+    req = urllib.request.Request(B + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             content = r.read()
             return r.status, (content if raw else json.loads(content or b"null")), r.headers
     except urllib.error.HTTPError as e:
@@ -62,14 +72,24 @@ def call(method, path, body=None, raw=False, headers=None, timeout=300):
             return e.code, content, e.headers
 
 
-def wait_import(import_id, timeout=900):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        _, st, _ = call("GET", f"/api/sources/url/imports/{import_id}")
-        if st["status"] in ("completed", "failed", "cancelled"):
-            return st, time.time() - t0
-        time.sleep(1)
-    return {"status": "timeout"}, time.time() - t0
+def upload(path: Path, fields=None, filename=None):
+    bnd = uuid.uuid4().hex
+    body = b""
+    for k, v in (fields or {}).items():
+        body += f'--{bnd}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    body += (f'--{bnd}\r\nContent-Disposition: form-data; name="file"; filename="{filename or path.name}"\r\n'
+             f"Content-Type: video/mp4\r\n\r\n").encode() + path.read_bytes() + f"\r\n--{bnd}--\r\n".encode()
+    req = urllib.request.Request(B + "/api/upload", data=body, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    try:
+        with urllib.request.urlopen(req, timeout=600) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        content = e.read()
+        try:
+            return e.code, json.loads(content)
+        except ValueError:
+            return e.code, {"detail": content[:200].decode("utf-8", "replace")}
 
 
 def wait_job(job_id, timeout=1800):
@@ -82,123 +102,141 @@ def wait_job(job_id, timeout=1800):
     return {"status": "timeout"}, time.time() - t0
 
 
-def wait_export(export_id, timeout=900):
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        _, st, _ = call("GET", f"/api/exports/{export_id}/status")
-        if st["status"] in ("completed", "failed", "cancelled"):
-            return st, time.time() - t0
-        time.sleep(1)
-    return {"status": "timeout"}, time.time() - t0
+# ---------------------------------------------------------------- health
+code, health, _ = call("GET", "/api/health")
+check(code == 200 and health.get("status") == "healthy", "health", health.get("storage"))
 
+# ---------------------------------------------------------------- providers
+code, providers, _ = call("GET", "/api/sources/providers")
+ids = [p["id"] for p in providers.get("providers", [])] if isinstance(providers, dict) else []
+check(code == 200 and ids == ["youtube"], "only YouTube is offered", ids)
+yt_catalog = (providers.get("providers") or [{}])[0] if ids else {}
+check(yt_catalog.get("retrievable") is False, "catalogue says YouTube is not retrievable")
+check(yt_catalog.get("metadata_only") is True and yt_catalog.get("owner_file_required") is True,
+      "catalogue marks metadata-only + owner file")
 
-# ---------------------------------------------------------------- provider checks
-code, h, _ = call("GET", "/api/health")
-check(code == 200 and h.get("status") == "healthy", "backend health", h.get("storage"))
+# ---------------------------------------------------------------- valid link forms
+for label, link in [
+    ("watch", f"https://www.youtube.com/watch?v={VID}"),
+    ("youtu.be", f"https://youtu.be/{VID}"),
+    ("shorts", f"https://www.youtube.com/shorts/{VID}"),
+    ("embed", f"https://www.youtube.com/embed/{VID}"),
+]:
+    code, r, _ = call("POST", "/api/sources/youtube/validate", {"url": link, "lookup": False})
+    check(code == 200 and r.get("valid") and r.get("video_id") == VID,
+          f"{label} link accepted", r.get("canonical_url"))
+    check(r.get("retrievable") is False and r.get("content_retrieved") is False,
+          f"{label}: content not retrieved")
+    check(r.get("owner_file_required") is True, f"{label}: owner file required")
 
-_, providers, _ = call("GET", "/api/sources/providers")
-by_id = {p["id"]: p for p in providers.get("providers", [])}
-check(by_id.get("youtube", {}).get("retrievable") is False, "YouTube catalog says metadata only")
-check(by_id.get("google_drive", {}).get("retrievable") is True, "Google Drive provider available")
-check(by_id.get("dropbox", {}).get("retrievable") is True, "Dropbox provider available")
+# ---------------------------------------------------------------- rejections
+for label, bad in [
+    ("Vimeo", "https://vimeo.com/123456"),
+    ("Dropbox", "https://www.dropbox.com/s/abc/video.mp4?dl=1"),
+    ("Google Drive", "https://drive.google.com/file/d/abc/view"),
+    ("direct file", "https://example.com/video.mp4"),
+]:
+    code, r, _ = call("POST", "/api/sources/youtube/validate", {"url": bad, "lookup": False})
+    check(code == 200 and r.get("valid") is False and "Only YouTube" in (r.get("error") or ""),
+          f"{label} link rejected", (r.get("error") or "")[:60])
+    code, r, _ = call("POST", "/api/sources/url/check", {"url": bad, "lookup": False})
+    check(code == 200 and r.get("valid") is False and r.get("retrievable") is False,
+          f"{label} check rejected", (r.get("error") or "")[:60])
 
-_, chk, _ = call("POST", "/api/sources/url/check", {"url": args.url, "lookup": False})
-check(chk.get("ok") is True and chk.get("retrievable") is True, "source link identified", chk.get("provider"))
-check(chk.get("kind") == "licensed", "source is on the free-licence list", chk.get("site"))
+code, r, _ = call("POST", "/api/sources/youtube/validate",
+                  {"url": "https://www.youtube.com/playlist?list=PL123", "lookup": False})
+check(code == 200 and r.get("valid") is False and "playlist" in (r.get("error") or "").lower(),
+      "playlist link rejected", r.get("error"))
 
-_, yt, _ = call("POST", "/api/sources/url/check", {"url": "https://youtu.be/vsAAOuF2670", "lookup": False})
-check(yt.get("provider") == "youtube" and yt.get("retrievable") is False, "YouTube is not falsely reported as retrievable")
-check(yt.get("youtube", {}).get("content_retrieved") is False, "YouTube content_retrieved is false")
-check(yt.get("youtube", {}).get("metadata_retrieved") is False, "YouTube lookup=false does not claim metadata")
+# ---------------------------------------------------------------- check: metadata only
+code, r, _ = call("POST", "/api/sources/url/check", {"url": f"https://youtu.be/{VID}", "lookup": False})
+check(code == 200 and r.get("valid") is True and r.get("retrievable") is False,
+      "check: valid but not retrievable")
+yt = r.get("youtube") or {}
+check(yt.get("content_retrieved") is False, "check: content_retrieved is false")
+check(yt.get("metadata_status") != "ok", "check: no metadata is claimed when lookup was off")
 
-_, drive, _ = call("POST", "/api/sources/url/check",
-                   {"url": "https://drive.google.com/file/d/1AbCdEfGhIjKlMn/view", "lookup": False})
-check(drive.get("provider") == "google_drive" and drive.get("needs_permission") is True, "Google Drive link identified")
-
-_, drop, _ = call("POST", "/api/sources/url/check",
-                  {"url": "https://www.dropbox.com/scl/fi/x/talk.mp4?rlkey=k&dl=0", "lookup": False})
-check(drop.get("provider") == "dropbox", "Dropbox link identified")
-
-# ---------------------------------------------------------------- actual retrieval + automatic analysis
-before_parts = set(UPLOADS_DIR.glob("*.part.download"))
-code, imp, _ = call("POST", "/api/sources/url/import",
-                    {"url": args.url, "permission_confirmed": False, "auto_analyze": True,
-                     "length_preset": "short", "lookup": False})
-check(code == 200 and imp.get("provider"), "URL import queued", (code, imp))
-if code != 200:
-    print("RESULT: FAILED")
-    sys.exit(1)
-imp_id = imp["import_id"]
-st, secs = wait_import(imp_id)
-check(st["status"] == "completed", f"actual video retrieved in {secs:.0f}s", st.get("message"))
-pid = st.get("project_id")
-if not pid:
-    print("RESULT: FAILED (no project)")
-    sys.exit(1)
-created.append(pid)
-
-_, proj, _ = call("GET", f"/api/projects/{pid}")
-check(proj.get("video_count") == 1 and proj.get("source"), "project created with source metadata", proj.get("source"))
-vid = (proj.get("video") or {}).get("id")
-
-_, prev, _ = call("GET", f"/api/process/preview/{pid}")
-v0 = (prev.get("videos") or [{}])[0]
-check(v0.get("file_ok") and v0.get("has_audio"), "FFprobe reads the retrieved file", {
-    k: v0.get(k) for k in ("duration", "width", "height", "video_codec", "audio_codec")
-})
-check(100 < (v0.get("duration") or 0) < 200, "retrieved duration detected", round(v0.get("duration") or 0, 1))
-
-code, head, hdr = call("GET", f"/api/media/videos/{vid}", raw=True, headers={"Range": "bytes=0-2047"})
-magic_ok = head[4:8] == b"ftyp" or head[:4] == b"\x1a\x45\xdf\xa3"
-check(code == 206 and magic_ok and len(head) > 100, "stream is the real video file", f"{len(head)} bytes, range {code}")
-
-_, proj, _ = call("GET", f"/api/projects/{pid}")
-job_id = (proj.get("latest_job") or {}).get("job_id")
-check(bool(job_id), "automatic analysis job queued")
-if job_id:
-    aj, asecs = wait_job(job_id)
-    check(aj["status"] == "completed", f"Whisper + clip detection completed in {asecs:.0f}s", aj.get("message"))
-
-_, clips, _ = call("GET", f"/api/clips?project_id={pid}")
-check(len(clips) > 0, "real clips generated", len(clips))
-if clips:
-    cid = clips[0]["id"]
-    check(clips[0]["duration"] > 0 and clips[0]["text"], "clip has duration and transcript text",
-          {"duration": clips[0]["duration"], "title": clips[0].get("title")})
-    code, img, hdr = call("GET", f"/api/media/clips/{cid}/thumbnail.jpg?t=1", raw=True)
-    check(code == 200 and img[:2] == b"\xff\xd8", "clip preview image", f"{len(img)} bytes")
-
-    _, edited, _ = call("PUT", f"/api/clips/{cid}", {"status": "approved", "title": "URL E2E"})
-    check(edited.get("status") == "approved", "clip editable/approved")
-
-    code, ex, _ = call("POST", f"/api/exports/{cid}/export", {"aspect_ratio": "9:16", "burn_subtitles": True})
-    check(code == 200, "export queued", ex.get("export_id"))
-    if code == 200:
-        es, esecs = wait_export(ex["export_id"])
-        check(es["status"] == "completed", f"export completed in {esecs:.0f}s", es.get("message"))
-        code, mp4, hdr = call("GET", f"/api/exports/{ex['export_id']}/download", raw=True)
-        check(code == 200 and len(mp4) > 100_000 and mp4[4:8] == b"ftyp", "exported MP4 downloads", f"{len(mp4)} bytes")
-
-# ---------------------------------------------------------------- cancellation + cleanup
-code, imp2, _ = call("POST", "/api/sources/url/import",
-                     {"url": args.url, "permission_confirmed": False, "auto_analyze": False, "lookup": False})
-if code == 200:
-    id2 = imp2["import_id"]
-    call("POST", f"/api/sources/url/imports/{id2}/cancel")
-    st2, _ = wait_import(id2, timeout=120)
-    check(st2["status"] == "cancelled", "cancelled import reports cancelled", st2["status"])
-    if st2.get("project_id") and st2["status"] == "completed":
-        created.append(st2["project_id"])
-    after_parts = set(UPLOADS_DIR.glob("*.part.download"))
-    check(after_parts <= before_parts, "cancelled import left no .part download")
+# ---------------------------------------------------------------- one real metadata lookup (honest)
+code, r, _ = call("POST", "/api/sources/youtube/validate", {"url": f"https://youtu.be/{VID}", "lookup": True})
+meta = r.get("metadata") or {}
+if meta.get("status") == "ok":
+    check(r.get("valid") is True and meta.get("title"), "live oEmbed metadata retrieved",
+          meta.get("title"))
 else:
-    check(False, "second import could be cancelled (request rejected)", code)
+    check(r.get("valid") is True, "live link still valid when YouTube metadata is unavailable",
+          f"status={meta.get('status')}")
+check(r.get("content_retrieved") is False, "live lookup never claims video content")
+
+# ---------------------------------------------------------------- import is refused
+code, r, _ = call("POST", "/api/sources/url/import", {"url": f"https://youtu.be/{VID}", "permission_confirmed": True})
+check(code == 400 and ("YouTube" in (r.get("detail") or "") or "Studio" in (r.get("detail") or "")),
+      "automatic import refused with explanation", (r.get("detail") or "")[:80])
+
+# ---------------------------------------------------------------- owner-authorized path
+if not VIDEO.is_file():
+    print(f"[SKIP] owner-file pipeline: no video at {VIDEO}")
+else:
+    print(f"[..] owner-file pipeline using {VIDEO} ({VIDEO.stat().st_size} bytes)")
+
+    # attaching a YouTube link without confirmation must be refused
+    code, r = upload(VIDEO, fields={"source_url": f"https://youtu.be/{VID}", "owner_confirmed": "false"},
+                     filename="owner_check.mp4")
+    check(code == 400 and "Confirm" in (r.get("detail") or ""),
+          "owner confirmation required with a YouTube link", (r.get("detail") or "")[:70])
+
+    code, up = upload(VIDEO, fields={"source_url": f"https://youtu.be/{VID}",
+                                     "source_title": "Owner test video",
+                                     "owner_confirmed": "true"})
+    check(code == 200, "owner file uploaded with YouTube reference",
+          {k: up.get(k) for k in ("project_id", "duration", "has_audio")})
+    if code == 200:
+        pid = up["project_id"]
+        created.append(pid)
+        _, proj, _ = call("GET", f"/api/projects/{pid}")
+        src = proj.get("source") or {}
+        check(src.get("type") == "youtube" and src.get("url", "").endswith(VID),
+              "YouTube link stored on the project", src.get("url"))
+
+        _, prev, _ = call("GET", f"/api/process/preview/{pid}")
+        check(prev.get("can_analyse") is True, "real video validated by FFprobe",
+              {k: prev["videos"][0][k] for k in ("width", "height", "video_codec", "audio_codec")})
+
+        code, job, _ = call("POST", f"/api/process/{pid}", {"length_preset": "short"})
+        check(code == 200, "analysis started", job.get("job_id"))
+        st, secs = wait_job(job.get("job_id", 0))
+        check(st["status"] == "completed", f"Whisper + detection finished in {secs:.0f}s", st.get("message"))
+
+        _, clips, _ = call("GET", f"/api/clips?project_id={pid}")
+        check(len(clips) > 0, "clips generated", len(clips))
+        check(all((c.get("text") or "").strip() for c in clips), "every clip has real transcript text")
+
+        if clips:
+            cid = clips[0]["id"]
+            code, edited, _ = call("PUT", f"/api/clips/{cid}", {"title": "Owner file edited", "status": "approved"})
+            check(code == 200 and edited.get("user_edited"), "clip editing works", edited.get("title"))
+
+            code, ex, _ = call("POST", f"/api/exports/{cid}/export", {"aspect_ratio": "9:16", "burn_subtitles": True})
+            check(code == 200, "export queued", ex.get("export_id"))
+            t0 = time.time()
+            while True:
+                _, es, _ = call("GET", f"/api/exports/{ex['export_id']}/status")
+                if es["status"] in ("completed", "failed"):
+                    break
+                time.sleep(1)
+            check(es["status"] == "completed", f"export finished in {time.time() - t0:.0f}s", es.get("export_path"))
+            if es["status"] == "completed":
+                code, blob, hdr = call("GET", f"/api/exports/{ex['export_id']}/download", raw=True)
+                check(code == 200 and len(blob) > 1000, "export downloads", f"{len(blob)} bytes")
 
 # ---------------------------------------------------------------- cleanup
 if not args.keep:
-    for p in created:
-        code, _, _ = call("DELETE", f"/api/projects/{p}")
-        check(code == 200, f"cleanup project {p}")
+    for pid in created:
+        call("DELETE", f"/api/projects/{pid}")
+    if created:
+        print(f"[..] deleted {len(created)} test project(s)")
 
-print("\nRESULT:", "ALL PASSED" if not failures else f"{len(failures)} FAILED: {failures}")
+print()
+print(f"YouTube media retrieved automatically: NO (blocked by YouTube policy — no authorised API).")
+print(f"Owner-supplied local file processed: {'YES' if VIDEO.is_file() and created else 'NO'}")
+print(f"{'ALL CHECKS PASSED' if not failures else 'FAILED: ' + ', '.join(failures)}")
 sys.exit(1 if failures else 0)

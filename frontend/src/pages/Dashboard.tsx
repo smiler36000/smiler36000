@@ -129,7 +129,7 @@ export const Dashboard = () => {
             Turn long videos into <span className="text-gradient">viral-ready clips</span>
           </h1>
           <p className="text-slate-400 mt-4 max-w-xl mx-auto text-[15px] leading-relaxed">
-            Transcribe, find the best moments, reframe to vertical and caption them, all on this computer.
+            Paste a YouTube link, use your own downloaded copy, and find the best moments — all on this computer.
           </p>
           <div className="mt-8">
             <UrlImport compact />
@@ -139,7 +139,7 @@ export const Dashboard = () => {
               { icon: Sparkles, t: "AI clipping" },
               { icon: Captions, t: "Animated captions" },
               { icon: Crop, t: "Face-tracking reframe" },
-              { icon: Youtube, t: "Dropbox & Drive links" },
+              { icon: Youtube, t: "YouTube links" },
               { icon: Globe, t: "100% local" },
             ].map(({ icon: Icon, t }) => (
               <span key={t} className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs text-slate-300 bg-white/[0.04] border border-white/[0.08]">

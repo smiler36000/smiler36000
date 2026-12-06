@@ -42,35 +42,62 @@ The end-to-end test needs the backend running and a video with speech:
 - Video encoding uses the best H.264 encoder that works on this PC (`h264_qsv` here). The bundled FFmpeg is an LGPL build without libx264.
 - API docs are at http://127.0.0.1:8000/docs. The older sections below describe the original setup and are partly out of date.
 
-## 🔗 Video URL retrieval (paste → clips)
+## 🔗 YouTube → clips (paste → clips)
 
-The main screen is URL-first: paste a supported link, choose a clip length, and press **Get clips**. ClipPilot validates the link, retrieves the real video file through the safe downloader, runs FFprobe, starts Whisper + clip detection, and opens the Clip Finder.
+ClipPilot is **YouTube-only**. The main screen has one input: paste a single YouTube video link and press **Get clips**. The length presets (Auto, 15–30 s, 30–60 s, 60–90 s) are on the same screen.
 
-Supported providers (modular, in `backend/app/services/retrieval/`):
+Accepted links:
 
-| Provider | What works | Notes |
-|---|---|---|
-| Direct HTTPS video | MP4 / MOV / MKV / WebM | Must be a file URL; you confirm you own it or have permission. |
-| Google Drive | Public file share links (`/file/d/<id>/view`, `open?id=`, `uc?id=`) | File must be shared with “Anyone with the link”; ClipPilot never signs in. `resourcekey` is preserved. |
-| Dropbox | Public file share links (`/s/…`, `/scl/fi/…`) | Uses Dropbox's `dl=1` form and keeps `rlkey`/`st`. |
-| Wikimedia Commons | Direct files and `File:` pages | File pages use Commons' official `Special:Redirect/file` endpoint. |
-| Internet Archive | Direct files and `/details/<id>` item pages | Item pages are resolved through the official metadata API; a real video file is selected. |
-| Pexels / Pixabay / NASA | Direct file links | Marked as free-licence sources; check the individual licence before publishing. |
-| YouTube | Public metadata only (title/channel via official oEmbed) | **No video file is retrieved.** YouTube's official APIs do not expose media streams, and ClipPilot does not bypass that. The UI distinguishes “metadata retrieved” from “video retrieved” and points owners to YouTube Studio / Google Takeout. |
+- `https://www.youtube.com/watch?v=…`
+- `https://youtu.be/…`
+- `https://www.youtube.com/shorts/…`
+- `https://www.youtube.com/embed/…`
 
-No YouTube downloader, `yt-dlp`, cookies, login, DRM or platform restriction bypass is used. TikTok, Instagram, Facebook, X, Twitch, Vimeo and Dailymotion links are refused with an explanation.
+Every other URL — Google Drive, Dropbox, Vimeo, Instagram, Facebook, X/Twitter, Dailymotion, Internet Archive, Wikimedia Commons, NASA, Pexels, Pixabay, direct video files, and so on — is rejected with a clear message.
 
-Provider code lives in `backend/app/services/retrieval/providers/`; the shared SSRF-safe streaming downloader, size limit (2 GB), redirect re-checking, signature check and FFprobe validation are in `backend/app/services/sources/url_import.py`. Downloads run one at a time on a separate worker; cancellation and failure remove `.part` files. Duplicate active imports are rejected.
+### What works, and the honest limitation
 
-Full URL end-to-end test (backend must be running):
+YouTube's official APIs (Data API v3 / oEmbed) return **metadata only**: title, channel and thumbnail URL. No official public API returns the video or audio stream. YouTube's terms also do not allow third-party downloading except through YouTube's own features.
+
+ClipPilot therefore:
+
+- validates the link and shows public metadata through the official oEmbed endpoint;
+- reports `retrievable: false`, distinguishes `metadata_retrieved` from `content_retrieved`, and never claims the video was fetched;
+- **never** treats metadata or a thumbnail as the video file, and uses no downloader, `yt-dlp`, cookies, login, signature extraction or DRM bypass.
+
+The authorised content path is the **owner's own download**:
+
+1. In YouTube Studio (Options → Download) or Google Takeout, download your own upload.
+2. Choose that file on the main screen and confirm you have the right to use it.
+3. ClipPilot validates it with FFprobe, extracts audio, transcribes it with local Whisper, detects moments, creates titles from the real transcript, and opens the clips in the Clip Finder/editor for preview, editing and export.
+
+If you do not own the video, ask the creator for the original file with permission.
+
+### API
+
+- `POST /api/sources/youtube/validate` — link validation, public metadata and official owner links (no media).
+- `POST /api/sources/url/check` — the same honest status; non-YouTube links are rejected.
+- `POST /api/sources/url/import` — deliberately refuses automatic retrieval (HTTP 400) with an explanation.
+- `POST /api/upload` — owner-file path: local file + validated YouTube `source_url` + `owner_confirmed=true`.
+
+### Retrieval module
+
+`backend/app/services/retrieval/` contains the YouTube-only provider. `backend/app/services/sources/youtube.py` validates links, performs the official oEmbed lookup with bounded retries for transient failures/rate limits, and builds the official Studio/Takeout links. The backend contains no media downloader.
+
+### Tests
 
 ```powershell
+# Unit tests
+cd backend
+.\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+
+# YouTube-only end-to-end test (backend must be running)
 .\venv\Scripts\python.exe tests\e2e_url_retrieval.py
 ```
 
-The default source is a public-domain NASA interview on Wikimedia Commons. The test verifies actual retrieval (not metadata), FFprobe, Whisper, clip detection, preview image, export/download, cancellation and temp-file cleanup. It deletes its project unless `--keep` is used.
+The end-to-end test accepts the four YouTube URL forms, rejects non-YouTube links, verifies metadata-only status, verifies that automatic import is refused, and (when `ClipPilotData/test_media/talk_h264.mp4` exists or `--video` is given) processes an owner-supplied local file through FFprobe → Whisper → clip detection → edit → export. It never claims that YouTube content was retrieved.
 
-See `URL_RETRIEVAL_REPORT.md` for the implementation and test report.
+See `URL_RETRIEVAL_REPORT.md` for the test report and the remaining limitation.
 
 ## ⚠️ Important: Paid APIs Not Required
 

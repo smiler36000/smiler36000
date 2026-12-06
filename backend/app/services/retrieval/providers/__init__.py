@@ -1,26 +1,12 @@
-"""Ordered provider registry.
+"""Provider registry — YouTube only.
 
-Order matters: YouTube and page-style providers are checked before the
-generic direct-file provider.  The generic provider is the fallback and
-must stay last.
+ClipPilot accepts one kind of URL: a single YouTube video.  Non-YouTube
+links are rejected with a clear message.  The registry keeps the provider
+interface so the API and UI have one place to ask about capabilities.
 """
 
-from app.services.retrieval.providers import (
-    archive_org,
-    direct,
-    dropbox,
-    google_drive,
-    wikimedia,
-    youtube,
-)
+from app.services.retrieval.providers import youtube
 
-REGISTRY = (
-    youtube,
-    google_drive,
-    dropbox,
-    archive_org,
-    wikimedia,
-    direct,
-)
+REGISTRY = (youtube,)
 
 __all__ = ["REGISTRY"]

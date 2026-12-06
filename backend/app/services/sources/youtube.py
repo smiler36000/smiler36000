@@ -1,20 +1,28 @@
-"""YouTube link helpers: validation and public metadata only.
+"""YouTube retrieval module: link validation, public metadata and owner routes.
 
-ClipPilot AI does NOT download from YouTube. This module:
-  * checks that a link points to a single YouTube video and extracts its ID
-  * optionally looks up the public title/channel through YouTube's official
-    oEmbed endpoint (JSON metadata only: no video or audio is requested)
-  * builds links to YouTube Studio / Google Takeout, where the owner can
-    download their own video through YouTube's permitted methods
+YouTube is the only supported source.  ClipPilot AI does **not** download
+video/audio from YouTube:
 
-The user then selects the downloaded file, which goes through the normal
-upload pipeline; the YouTube link is stored on the project as a reference.
+  * it checks that a link points to a single YouTube video and extracts its ID;
+  * it looks up the public title/channel through YouTube's official oEmbed
+    endpoint (JSON metadata only: no media is requested);
+  * it builds links to YouTube Studio / Google Takeout, the only authorised
+    ways an owner may obtain their own upload.
+
+When the owner has downloaded their own file through one of those official
+routes, the user selects it locally and the normal upload/FFprobe/Whisper
+pipeline runs.  The validated YouTube link is stored on the project as a
+reference.  Metadata or thumbnails are never treated as the video file.
+
+Network failures, rate limits and unavailable videos are reported honestly
+instead of being hidden or worked around.
 """
 
 import json
 import logging
 import re
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,7 +35,9 @@ _HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"
 _SHORT_HOSTS = {"youtu.be", "www.youtu.be"}
 
 OEMBED_URL = "https://www.youtube.com/oembed"
-OEMBED_TIMEOUT = 6  # seconds
+OEMBED_TIMEOUT = 6  # seconds per attempt
+OEMBED_ATTEMPTS = 3  # transient failures (429 / 5xx / network) are retried
+OEMBED_BACKOFF = 1.0  # seconds; grows linearly between attempts
 # Generic client name: no personal details are sent with the lookup
 _USER_AGENT = "ClipPilotAI/0.3 (local video clipper; metadata lookup)"
 
@@ -110,44 +120,89 @@ _cache: dict = {}
 _cache_lock = threading.Lock()
 
 
+def _oembed_once(watch_url: str) -> dict:
+    """One oEmbed request. Raises on transport/HTTP errors so the caller can
+    decide whether the failure is retryable."""
+    q = urllib.parse.urlencode({"url": watch_url, "format": "json"})
+    req = urllib.request.Request(f"{OEMBED_URL}?{q}", headers={"User-Agent": _USER_AGENT})
+    with urllib.request.urlopen(req, timeout=OEMBED_TIMEOUT) as r:
+        return json.loads(r.read(64 * 1024).decode("utf-8", errors="replace"))
+
+
 def fetch_oembed(video_id: str) -> dict:
-    """Public title/channel via YouTube oEmbed. Never raises.
+    """Public title/channel via YouTube's official oEmbed endpoint. Never raises.
 
     Returns {"status": ok|private_or_restricted|not_found|unavailable,
-             "title", "author_name", "author_url", "message"}.
-    The request asks only for JSON metadata; no media is downloaded.
+             "title", "author_name", "author_url", "message", "attempts"}.
+    Only JSON metadata is requested; no media is downloaded.
+
+    Transient failures (HTTP 429, 5xx, timeouts, DNS) are retried a few
+    times with a short backoff.  A 4xx answer means the video is private,
+    restricted or gone and is not retried.  ClipPilot does not try to get
+    around YouTube's rate limits or access controls.
     """
     with _cache_lock:
         if video_id in _cache:
             return _cache[video_id]
 
     watch_url = f"https://www.youtube.com/watch?v={video_id}"
-    q = urllib.parse.urlencode({"url": watch_url, "format": "json"})
-    req = urllib.request.Request(f"{OEMBED_URL}?{q}", headers={"User-Agent": _USER_AGENT})
-    result = {"status": "unavailable", "title": None, "author_name": None, "author_url": None, "message": None}
-    try:
-        with urllib.request.urlopen(req, timeout=OEMBED_TIMEOUT) as r:
-            data = json.loads(r.read(64 * 1024).decode("utf-8", errors="replace"))
-        result.update(
-            status="ok",
-            title=(data.get("title") or None),
-            author_name=(data.get("author_name") or None),
-            author_url=(data.get("author_url") or None),
-        )
-    except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
-            result.update(status="private_or_restricted",
-                          message="YouTube didn't share details for this video (it may be private or restricted). You can still import your own downloaded file.")
-        elif e.code in (400, 404):
-            result.update(status="not_found",
-                          message="YouTube says this video doesn't exist or was removed. You can still import a file you already have.")
-        else:
-            result["message"] = f"YouTube metadata lookup failed (HTTP {e.code}). You can still import your file."
-    except Exception as e:  # offline, DNS, timeout, bad JSON...
-        logger.info(f"oEmbed lookup unavailable for {video_id}: {e}")
-        result["message"] = "Couldn't reach YouTube to look up the title (offline?). You can still import your file."
+    result = {"status": "unavailable", "title": None, "author_name": None,
+              "author_url": None, "message": None, "attempts": 0}
+    last_error: Optional[Exception] = None
 
-    # Cache definite answers; retry network failures next time
+    for attempt in range(1, OEMBED_ATTEMPTS + 1):
+        result["attempts"] = attempt
+        try:
+            data = _oembed_once(watch_url)
+        except urllib.error.HTTPError as e:
+            last_error = e
+            if e.code in (401, 403):
+                result.update(
+                    status="private_or_restricted",
+                    message="YouTube didn't share details for this video (it may be private or restricted). "
+                            "If you own it, download it in YouTube Studio or Google Takeout and choose that file.",
+                )
+                break
+            if e.code in (400, 404):
+                result.update(
+                    status="not_found",
+                    message="YouTube says this video doesn't exist or was removed. "
+                            "If you have your own copy, choose that file instead.",
+                )
+                break
+            # 429 / 5xx: transient, retry with backoff
+            if attempt < OEMBED_ATTEMPTS:
+                time.sleep(OEMBED_BACKOFF * attempt)
+                continue
+            wait = ""
+            retry_after = (e.headers.get("Retry-After") or "").strip() if e.headers else ""
+            if retry_after.isdigit():
+                wait = f" YouTube asked to wait {retry_after} seconds."
+            result["message"] = f"YouTube is limiting metadata lookups right now (HTTP {e.code}).{wait} " \
+                                "Try again later; ClipPilot doesn't bypass YouTube's limits."
+            break
+        except Exception as e:  # offline, DNS, timeout, bad JSON...
+            last_error = e
+            if attempt < OEMBED_ATTEMPTS:
+                time.sleep(OEMBED_BACKOFF * attempt)
+                continue
+            logger.info(f"oEmbed lookup unavailable for {video_id}: {e}")
+            result["message"] = "Couldn't reach YouTube to look up the title (offline or network problem). " \
+                                "You can still choose a file you downloaded yourself."
+            break
+        else:
+            result.update(
+                status="ok",
+                title=(data.get("title") or None),
+                author_name=(data.get("author_name") or None),
+                author_url=(data.get("author_url") or None),
+            )
+            break
+
+    if last_error is not None:
+        logger.debug(f"oEmbed lookup for {video_id} ended after {result['attempts']} attempt(s): {last_error!r}")
+
+    # Cache definite answers; retry network/rate-limit failures next time
     if result["status"] != "unavailable":
         with _cache_lock:
             if len(_cache) > 200:

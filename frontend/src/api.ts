@@ -94,17 +94,34 @@ export interface YouTubeMetadata {
   author_name: string | null
   author_url: string | null
   message: string | null
+  attempts?: number
+}
+
+export interface YouTubeAuthorizedMethod {
+  id: string
+  name: string
+  available: boolean
+  returns_media: boolean
+  requires_owner_action: boolean
+  description: string
 }
 
 export interface YouTubeValidation {
   valid: boolean
-  error?: string
+  error?: string | null
   video_id?: string
   canonical_url?: string
   is_short?: boolean
   playlist_ignored?: boolean
   metadata?: YouTubeMetadata | null
-  links?: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
+  links?: Partial<Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>>
+  /** False: no authorised YouTube API returns the media file. */
+  retrievable?: boolean
+  automatic_retrieval?: boolean
+  content_retrieved?: boolean
+  owner_file_required?: boolean
+  authorized_methods?: YouTubeAuthorizedMethod[]
+  message?: string | null
 }
 
 export interface AnalysisPreviewVideo {
@@ -356,52 +373,34 @@ export interface BatchExportItem extends ExportStatus {
 }
 
 export interface YouTubeSourceInfo {
-  video_id: string
-  canonical_url: string
+  video_id: string | null
+  canonical_url: string | null
   is_short: boolean
   playlist_ignored: boolean
   metadata: YouTubeMetadata | null
   metadata_status: string
   metadata_retrieved: boolean
   content_retrieved: false
-  content_status: "unavailable_by_policy" | string
-  official_links: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
+  content_status: string
+  automatic_retrieval: boolean
+  owner_file_required: boolean
+  authorized_methods: YouTubeAuthorizedMethod[]
+  official_links: Partial<Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>>
 }
 
 export interface UrlCheck {
   ok: boolean
+  valid: boolean
   error?: string | null
   message?: string | null
   url?: string
   host?: string
-  kind?: "licensed" | "own"
-  site?: string | null
-  needs_permission?: boolean
-  /** Which modular retrieval provider recognised the link. */
   provider?: string
   provider_name?: string
   method?: string
   /** False for YouTube: metadata may work, but no authorised API returns the file. */
   retrievable?: boolean
   youtube?: YouTubeSourceInfo
-  licensed_sites?: string[]
-}
-
-export interface UrlImportStatus {
-  import_id: number
-  url: string
-  host: string
-  kind: "licensed" | "own"
-  site: string | null
-  provider: string | null
-  retrieval_method: string | null
-  status: "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
-  progress: number
-  bytes_done: number
-  bytes_total: number | null
-  file_name: string | null
-  message: string | null
-  project_id: number | null
 }
 
 export interface UploadResult {
@@ -468,11 +467,13 @@ export const api = {
     projectId: number | null,
     onProgress?: (pct: number) => void,
     source?: { url: string; title?: string | null },
+    ownerConfirmed = false,
   ) =>
     new Promise<UploadResult>((resolve, reject) => {
       const form = new FormData()
       if (source?.url) form.append("source_url", source.url)
       if (source?.title) form.append("source_title", source.title)
+      if (source?.url) form.append("owner_confirmed", ownerConfirmed ? "true" : "false")
       if (projectId) form.append("project_id", String(projectId))
       form.append("file", file)
       const xhr = new XMLHttpRequest()
@@ -580,15 +581,10 @@ export const api = {
   videoThumbUrl: (videoId: number) => `/api/media/videos/${videoId}/thumbnail.jpg`,
   clipThumbUrl: (clip: { id: number; start_time: number }) => `/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`,
 
-  /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
+  /** Validates a YouTube link against ClipPilot's rules. Downloads nothing. */
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
-  /** auto_analyze: start AI analysis as soon as the video is in ("Get clips") */
-  importUrl: (url: string, permission_confirmed: boolean, auto_analyze = false, length_preset: LengthPreset | null = null) =>
-    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed, auto_analyze, length_preset })),
-  urlImportStatus: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}`),
-  cancelUrlImport: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}/cancel`, { method: "POST" }),
 
-  /** Checks a YouTube link and looks up its public title. Never downloads anything. */
+  /** Validates a YouTube link and looks up its public title. Never downloads media. */
   validateYoutube: (url: string, lookup = true) =>
     request<YouTubeValidation>("/api/sources/youtube/validate", json("POST", { url, lookup })),
 

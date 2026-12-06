@@ -1,14 +1,10 @@
-"""Modular, authorised video retrieval for ClipPilot AI.
+"""YouTube-only retrieval layer for ClipPilot AI.
 
-The retrieval layer decides *what* a link is and whether ClipPilot is
-allowed to fetch the actual video file.  It deliberately keeps the
-network-safety code in :mod:`app.services.sources.url_import`: providers
-only identify/normalise links, while every byte still goes through the
-SSRF-safe, size-limited downloader.
-
-Provider modules live in ``retrieval.providers``.  Adding a new provider
-means adding one module and registering it in ``providers.REGISTRY``; the
-API, job queue and UI need no changes.
+ClipPilot validates a single YouTube video and reports its public metadata.
+It deliberately does not retrieve media: YouTube's official APIs expose
+titles, channels and thumbnails, never the video/audio stream.  The only
+authorised content path is the owner downloading their own upload through
+YouTube Studio or Google Takeout and choosing that local file.
 """
 
 from app.services.retrieval.service import (

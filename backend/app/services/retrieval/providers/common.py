@@ -1,14 +1,14 @@
-"""Provider interface and shared helpers.
+"""Provider interface and shared helpers (YouTube only).
 
-A provider only has to answer three questions:
+The provider answers three questions:
 
 * does this link belong to me? (``identify``)
 * what is it, and may ClipPilot fetch it? (``inspect``)
-* what URL should the safe downloader retrieve? (``prepare``)
+* what URL should the downloader retrieve? (``prepare``)
 
-The actual download, redirect checks, size limits and FFprobe validation
-are shared in :mod:`app.services.sources.url_import`, so every provider
-gets the same protections.
+For YouTube, ``inspect`` validates the link and reads public metadata;
+``prepare`` always refuses because no authorised API returns the media
+file.  Local owner files are handled by the normal upload API.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from app.services.retrieval.base import Inspection, RetrievalError  # noqa: F401
-from app.services.sources import url_import as ui
 
 
 def host_of(url: str) -> str:
@@ -33,14 +32,6 @@ def host_is(host: str, *names: str) -> bool:
 
 def host_under(host: str, *suffixes: str) -> bool:
     return any(host == s or host.endswith("." + s) for s in suffixes)
-
-
-def classify_normalized(url: str) -> tuple[dict, str]:
-    """Run the shared safety/format rules and return (classify, message)."""
-    try:
-        return ui.classify(url), ""
-    except ui.UrlImportError as e:
-        return {}, str(e)
 
 
 def permission_needed(kind: str) -> bool:
