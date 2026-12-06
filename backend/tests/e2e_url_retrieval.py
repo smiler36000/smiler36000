@@ -124,7 +124,7 @@ before_parts = set(UPLOADS_DIR.glob("*.part.download"))
 code, imp, _ = call("POST", "/api/sources/url/import",
                     {"url": args.url, "permission_confirmed": False, "auto_analyze": True,
                      "length_preset": "short", "lookup": False})
-check(code == 200 and imp.get("provider"), "URL import queued", {k: imp.get(k) for k in ("import_id", "provider", "retrieval_method")})
+check(code == 200 and imp.get("provider"), "URL import queued", (code, imp))
 if code != 200:
     print("RESULT: FAILED")
     sys.exit(1)
