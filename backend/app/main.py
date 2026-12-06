@@ -21,7 +21,7 @@ from app.config import PROJECT_ROOT
 from app.database import init_db
 from app.api import projects, upload, process, clips, exports, health, media, settings, sources, history, brand
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
-from app.utils.job_manager import job_manager
+from app.utils.job_manager import import_manager, job_manager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -48,7 +48,9 @@ async def lifespan(_app: FastAPI):
     clean_leftover_files()
     register_jobs()
     job_manager.start()
+    import_manager.start()
     yield
+    import_manager.stop()
     job_manager.stop()
 
 

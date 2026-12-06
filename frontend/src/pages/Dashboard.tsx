@@ -129,7 +129,7 @@ export const Dashboard = () => {
             Turn long videos into <span className="text-gradient">viral-ready clips</span>
           </h1>
           <p className="text-slate-400 mt-4 max-w-xl mx-auto text-[15px] leading-relaxed">
-            Paste a YouTube link, use your own downloaded copy, and find the best moments — all on this computer.
+            Paste a YouTube link. ClipPilot retrieves it, transcribes it and finds the best moments, all on this computer.
           </p>
           <div className="mt-8">
             <UrlImport compact />

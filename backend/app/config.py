@@ -100,7 +100,16 @@ MODELS_DIR = CLIPPILOT_STORAGE / "models"
 # Still images used as preview fallback (videos the browser can't play)
 THUMBNAILS_DIR = CLIPPILOT_STORAGE / "thumbnails"
 
-_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR]
+# YouTube retrieval (yt-dlp).  Every cache stays on D:; yt-dlp needs a
+# JavaScript runtime (Deno) for YouTube, kept next to FFmpeg in tools/.
+CACHE_DIR = CLIPPILOT_STORAGE / "cache"
+YTDLP_CACHE_DIR = CACHE_DIR / "yt-dlp"
+DENO_EXE = _env_path("CLIPPILOT_DENO", PROJECT_ROOT.parent / "ClipPilotAI" / "tools" / "deno" / "deno.exe")
+os.environ.setdefault("DENO_DIR", str(CACHE_DIR / "deno"))
+YOUTUBE_MAX_HEIGHT = int(os.getenv("CLIPPILOT_YOUTUBE_MAX_HEIGHT", "720"))   # 720p keeps 8 GB RAM happy
+YOUTUBE_MAX_DURATION = 3 * 60 * 60                                           # 3 hours
+
+_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR, YTDLP_CACHE_DIR]
 
 
 def ensure_directories():

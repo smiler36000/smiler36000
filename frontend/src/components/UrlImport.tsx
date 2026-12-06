@@ -1,19 +1,16 @@
 import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router-dom"
+import { Link2, Wand2, AlertCircle, Loader2, ShieldCheck, CheckCircle2, X, Clock, BadgeCheck } from "lucide-react"
+import { ProgressBar, cx, formatTime } from "./ui"
 import {
-  Link2,
-  Wand2,
-  AlertCircle,
-  Loader2,
-  MonitorPlay,
-  ExternalLink,
-  ShieldCheck,
-  FileVideo,
-  CheckCircle2,
-  Info,
-} from "lucide-react"
-import { ProgressBar, cx } from "./ui"
-import { api, errorMessage, formatBytes, type LengthPreset, type YouTubeValidation } from "../api"
+  api,
+  errorMessage,
+  formatBytes,
+  poll,
+  type LengthPreset,
+  type UrlImportJob,
+  type YouTubeValidation,
+} from "../api"
 
 const PRESETS: { id: LengthPreset | null; label: string }[] = [
   { id: null, label: "Auto length" },
@@ -22,40 +19,35 @@ const PRESETS: { id: LengthPreset | null; label: string }[] = [
   { id: "long", label: "60–90 s" },
 ]
 
-const VIDEO_EXT = /\.(mp4|mov|mkv|webm|m4v)$/i
-
 /**
- * YouTube → Get Clips.
+ * YouTube link → Get clips.
  *
- * ClipPilot validates the YouTube link and reads public metadata through
- * YouTube's official oEmbed endpoint.  It does not retrieve the video file:
- * no official YouTube API exposes media streams, and ClipPilot will not
- * bypass that.  The owner-authorized path is a file the user downloaded
- * themselves in YouTube Studio or Google Takeout; choosing it runs the real
- * local pipeline (FFprobe → Whisper → clip detection).  When that file is
- * chosen, "Get clips" uploads it, starts AI analysis and opens the Clip
- * Finder.  Nothing is ever presented as retrieved when it was not.
+ * 1. The link is validated and yt-dlp reads its public details (no media).
+ * 2. The user confirms they own the video, have permission, or that it has a
+ *    reuse licence.
+ * 3. "Get clips" queues the retrieval; the backend downloads the video to D:,
+ *    checks it with FFprobe and starts Whisper + clip detection.
+ * 4. When the video is in, the Clip Finder opens and shows analysis progress.
  */
 export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: string; compact?: boolean }) => {
   const navigate = useNavigate()
-  const fileRef = useRef<HTMLInputElement>(null)
   const [url, setUrl] = useState(initialUrl)
   const [check, setCheck] = useState<YouTubeValidation | null>(null)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [file, setFile] = useState<File | null>(null)
-  const [ownerConfirmed, setOwnerConfirmed] = useState(false)
+  const [permission, setPermission] = useState(false)
   const [preset, setPreset] = useState<LengthPreset | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [uploadPct, setUploadPct] = useState<number | null>(null)
-  const [phase, setPhase] = useState<string | null>(null)
+  const [job, setJob] = useState<UrlImportJob | null>(null)
+  const [starting, setStarting] = useState(false)
+  const stopPoll = useRef<(() => void) | null>(null)
 
-  // Validate after a short pause. YouTube only sees a metadata request.
+  useEffect(() => () => stopPoll.current?.(), [])
+
+  // Validate after a short pause. yt-dlp only reads the public details here.
   useEffect(() => {
     setCheck(null)
     setError(null)
-    setFile(null)
-    setOwnerConfirmed(false)
+    setPermission(false)
     const value = url.trim()
     if (!value) return
     let cancelled = false
@@ -65,7 +57,7 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
         const result = await api.validateYoutube(value, true)
         if (cancelled) return
         setCheck(result)
-        if (!result.valid) setError(result.error || "That isn't a YouTube video link.")
+        if (!result.valid || !result.retrievable) setError(result.error || "That isn't a YouTube video link.")
       } catch (e) {
         if (!cancelled) setError(errorMessage(e))
       } finally {
@@ -78,64 +70,55 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
     }
   }, [url])
 
-  const valid = !!check?.valid
-  const meta = check?.metadata
-  const links = check?.links
-  const working = busy || uploadPct !== null
+  const video = check?.video
+  const ready = !!check?.valid && !!check?.retrievable
+  const active = !!job && ["pending", "downloading", "checking"].includes(job.status)
+  const working = starting || active
 
-  const chooseFile = (picked: File | undefined) => {
-    if (!picked) return
-    if (!VIDEO_EXT.test(picked.name)) {
-      setError("Choose an MP4, MOV, MKV or WebM file.")
-      return
-    }
-    setFile(picked)
-    setOwnerConfirmed(false)
-    setError(null)
+  const follow = (started: UrlImportJob) => {
+    setJob(started)
+    stopPoll.current?.()
+    stopPoll.current = poll(
+      () => api.getUrlImport(started.import_id),
+      (j) => {
+        setJob(j)
+        if (j.status === "completed" && j.project_id) navigate(`/clip-finder?project=${j.project_id}`)
+        if (j.status === "failed") setError(j.message || "Retrieval failed.")
+      },
+      (j) => !["pending", "downloading", "checking"].includes(j.status),
+      (e) => setError(errorMessage(e)),
+      1500,
+    )
   }
 
   const start = async () => {
     if (working) return
-    if (!valid) {
-      setError(
-        url.trim()
-          ? check?.error || "Paste a single YouTube video link."
-          : "Paste a YouTube video link first.",
-      )
-      return
-    }
-    if (!file) {
-      setError(
-        "YouTube does not give ClipPilot the video file automatically. Download your own video in " +
-          "YouTube Studio or Google Takeout, then choose that file here.",
-      )
-      fileRef.current?.click()
-      return
-    }
-    if (!ownerConfirmed) {
-      setError("Confirm that you downloaded this file yourself and have the right to use it.")
-      return
-    }
-
-    setBusy(true)
+    if (!url.trim()) return setError("Paste a YouTube video link first.")
+    if (checking) return
+    if (!check?.valid) return setError(check?.error || "Paste a single YouTube video link.")
+    if (!check.retrievable) return setError(check.error || "This video can't be retrieved.")
+    if (!permission) return setError("Tick the box to confirm you may use this video.")
     setError(null)
-    setUploadPct(0)
-    setPhase("Uploading your video")
+    setStarting(true)
     try {
-      const source = check?.canonical_url
-        ? { url: check.canonical_url, title: meta?.status === "ok" ? meta.title : null }
-        : undefined
-      // The file is the user's own Studio/Takeout download; the YouTube link
-      // is stored on the project as a reference. Nothing is fetched remotely.
-      const uploaded = await api.upload(file, null, setUploadPct, source, true)
-      setPhase("Starting AI analysis")
-      await api.startProcessing(uploaded.project_id, { length_preset: preset })
-      navigate(`/clip-finder?project=${uploaded.project_id}`)
+      const started = await api.startYoutubeImport(check.canonical_url || url.trim(), {
+        autoAnalyze: true,
+        lengthPreset: preset,
+      })
+      follow(started)
     } catch (e) {
       setError(errorMessage(e))
-      setBusy(false)
-      setUploadPct(null)
-      setPhase(null)
+    } finally {
+      setStarting(false)
+    }
+  }
+
+  const cancel = async () => {
+    if (!job) return
+    try {
+      setJob(await api.cancelUrlImport(job.import_id))
+    } catch (e) {
+      setError(errorMessage(e))
     }
   }
 
@@ -151,7 +134,10 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
         <Link2 className="w-4 h-4 text-slate-500 shrink-0" />
         <input
           value={url}
-          onChange={(e) => setUrl(e.target.value)}
+          onChange={(e) => {
+            setJob(null)
+            setUrl(e.target.value)
+          }}
           disabled={working}
           placeholder="Paste a YouTube video link (watch, youtu.be, Shorts or embed)"
           aria-label="YouTube video link"
@@ -162,7 +148,7 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
           disabled={working || checking || !url.trim()}
           className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-sm font-semibold bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-40 transition-colors shrink-0"
         >
-          {working ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />} Get clips
+          {working || checking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />} Get clips
         </button>
       </form>
 
@@ -184,132 +170,82 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
       </div>
 
       <div className="mt-4 text-left space-y-3">
-        {checking && !check && (
+        {checking && (
           <p className="text-xs text-slate-500 flex items-center justify-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking the YouTube link…
+            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking the YouTube video…
           </p>
         )}
 
-        {valid && (
-          <div className="p-4 rounded-2xl border border-amber-400/25 bg-amber-500/[0.07] flex gap-3">
-            <MonitorPlay className="w-5 h-5 text-amber-300 shrink-0 mt-0.5" />
-            <div className="text-[13px] text-amber-50/90 leading-relaxed min-w-0 flex-1">
-              <p className="font-semibold text-amber-200 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4" /> YouTube link valid · video file not retrieved
-              </p>
-              {meta?.status === "ok" && meta.title ? (
-                <p className="mt-1 text-amber-50">
-                  <b>{meta.title}</b>
-                  {meta.author_name ? ` · ${meta.author_name}` : ""}
-                </p>
-              ) : (
-                <p className="mt-1">Public metadata is unavailable, but the link itself is valid.</p>
-              )}
-              <p className="mt-1">
-                YouTube's official APIs return titles and channels, never the video. ClipPilot does not
-                bypass that restriction, so it cannot fetch this video automatically.
-              </p>
-              {meta && meta.status !== "ok" && meta.message && (
-                <p className="mt-1 text-amber-100/80">{meta.message}</p>
-              )}
-              {check?.playlist_ignored && (
-                <p className="mt-1 text-amber-100/70">The playlist part of the link was ignored.</p>
-              )}
-              {links?.studio_video && (
-                <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <a
-                    className="inline-flex items-center gap-1 underline underline-offset-2"
-                    href={links.studio_video}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    YouTube Studio <ExternalLink className="w-3 h-3" />
-                  </a>
-                  {links.takeout && (
-                    <a
-                      className="inline-flex items-center gap-1 underline underline-offset-2"
-                      href={links.takeout}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      Google Takeout <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
-                  <span className="text-amber-100/70">for your own uploads; otherwise ask the creator for the file.</span>
-                </p>
-              )}
-            </div>
-          </div>
-        )}
-
-        {valid && (
-          <div className="p-4 rounded-2xl border border-white/[0.08] bg-white/[0.02] space-y-3">
-            <div className="flex items-start gap-2.5">
-              <FileVideo className="w-5 h-5 text-purple-300 shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="text-sm font-semibold text-slate-100">Use your own downloaded copy</p>
-                <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">
-                  Download your own video with YouTube Studio (Options → Download) or Google Takeout, then
-                  choose that file. ClipPilot transcribes and clips it locally on this PC.
-                </p>
-              </div>
-            </div>
-
-            <input
-              ref={fileRef}
-              type="file"
-              accept="video/mp4,video/quicktime,video/webm,video/x-matroska,.mp4,.mov,.mkv,.webm,.m4v"
-              className="hidden"
-              onChange={(e) => chooseFile(e.target.files?.[0])}
-            />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={working}
-                onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-2 h-9 px-3 rounded-lg text-xs font-medium border border-white/15 text-slate-200 hover:bg-white/[0.06] disabled:opacity-40"
-              >
-                <FileVideo className="w-3.5 h-3.5" /> {file ? "Choose a different file" : "Choose downloaded file"}
-              </button>
-              {file && (
-                <span className="text-xs text-slate-300 truncate">
-                  {file.name} · {formatBytes(file.size)}
-                </span>
-              )}
-            </div>
-
-            {file && (
-              <label className="flex gap-2.5 items-start text-[12.5px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 accent-purple-500"
-                  checked={ownerConfirmed}
-                  onChange={(e) => setOwnerConfirmed(e.target.checked)}
-                  disabled={working}
-                />
-                <span>
-                  I downloaded this file myself from YouTube Studio or Google Takeout, and I have the
-                  right to use it.
-                </span>
-              </label>
+        {video && (
+          <div className="p-3 rounded-2xl border border-white/[0.08] bg-white/[0.02] flex gap-3">
+            {video.thumbnail && (
+              <img src={video.thumbnail} alt="" className="w-32 h-[72px] object-cover rounded-lg shrink-0 bg-slate-900" />
             )}
-
-            <p className="text-[11px] text-slate-500 flex gap-1.5">
-              <Info className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-              Not your video? Ask the creator for the original file with permission.
-            </p>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-slate-100 line-clamp-2">{video.title}</p>
+              <p className="text-xs text-slate-400 mt-0.5 truncate">{video.channel}</p>
+              <p className="text-[11px] text-slate-500 mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                <span className="inline-flex items-center gap-1">
+                  <Clock className="w-3 h-3" /> {formatTime(video.duration)}
+                </span>
+                {video.estimated_bytes ? <span>≈ {formatBytes(video.estimated_bytes)} at {video.max_height}p</span> : null}
+                <span className={cx("inline-flex items-center gap-1", video.reuse_licence && "text-emerald-300")}>
+                  {video.reuse_licence && <BadgeCheck className="w-3 h-3" />} {video.licence}
+                </span>
+              </p>
+            </div>
           </div>
         )}
 
-        {working && (
-          <div className="surface p-4">
-            <ProgressBar value={uploadPct ?? 0} label={phase || "Working"} />
-            <p className="text-xs text-slate-500 mt-3">
-              {uploadPct !== null && uploadPct < 100
-                ? "Uploading your local file. It is validated with FFprobe before analysis starts."
-                : "Starting Whisper transcription and clip detection. The Clip Finder shows progress."}
-            </p>
+        {ready && !job && (
+          <label className="flex gap-2.5 items-start text-[12.5px] text-slate-300 cursor-pointer px-1">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-purple-500"
+              checked={permission}
+              onChange={(e) => setPermission(e.target.checked)}
+              disabled={working}
+            />
+            <span>
+              I own this video, have the creator's permission to clip it, or it has a reuse licence
+              {video?.reuse_licence ? " (this one is Creative Commons Attribution: credit the creator)" : ""}.
+            </span>
+          </label>
+        )}
+
+        {job && (
+          <div className="surface p-4 space-y-3">
+            {job.status === "completed" ? (
+              <p className="text-sm text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4" /> {job.message} Opening the Clip Finder…
+              </p>
+            ) : job.status === "failed" || job.status === "cancelled" ? (
+              <p className="text-sm text-slate-300">{job.status === "cancelled" ? "Retrieval cancelled." : "Retrieval failed."}</p>
+            ) : (
+              <>
+                <ProgressBar
+                  value={job.status === "checking" ? 100 : job.progress}
+                  label={job.message || "Waiting"}
+                />
+                <div className="flex items-center justify-between text-xs text-slate-500">
+                  <span>
+                    {job.bytes_done
+                      ? `${formatBytes(job.bytes_done)}${job.bytes_total ? ` of ${formatBytes(job.bytes_total)}` : ""}`
+                      : "Waiting for YouTube…"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={cancel}
+                    className="inline-flex items-center gap-1 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" /> Cancel
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500">
+                  Next: FFprobe check → Whisper transcription → clip detection. The Clip Finder opens automatically.
+                </p>
+              </>
+            )}
           </div>
         )}
 
@@ -321,7 +257,7 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
 
         <p className="text-[11px] text-slate-500 flex items-center gap-1.5 justify-center">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          YouTube only. No downloader, cookies, login or DRM bypass is used.
+          YouTube only · max 720p · saved on D: · no sign-in, cookies or DRM bypass
         </p>
       </div>
     </div>

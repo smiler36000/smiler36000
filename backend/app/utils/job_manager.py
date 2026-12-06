@@ -107,3 +107,6 @@ def utcnow() -> datetime:
 
 # Process-wide instance used by the API routers
 job_manager = JobManager()
+# Separate single worker for URL downloads (network-bound, low RAM), so a long
+# download never holds up analysis or exports - and only one download at a time.
+import_manager = JobManager("clippilot-import")

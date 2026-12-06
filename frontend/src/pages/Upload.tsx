@@ -13,7 +13,7 @@ export const Upload = () => {
         </p>
         <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-white">Paste a YouTube link. Get clips.</h1>
         <p className="text-slate-400 mt-3 text-[15px]">
-          ClipPilot validates the link, then works on your own downloaded copy — transcribed and clipped locally on this PC.
+          ClipPilot retrieves the video, transcribes it on this PC and finds the best moments automatically.
         </p>
       </div>
 
@@ -28,8 +28,8 @@ export const Upload = () => {
           },
           {
             icon: FileVideo,
-            t: "Your own file",
-            d: "YouTube doesn't give third-party apps the video. Download your own upload in YouTube Studio or Google Takeout, then choose it here.",
+            t: "Videos you may use",
+            d: "Your own uploads, videos you have permission to clip, or Creative Commons Attribution videos. Private, members-only, age-restricted, live and DRM videos are refused.",
           },
           {
             icon: HardDrive,
@@ -45,7 +45,7 @@ export const Upload = () => {
         ))}
       </div>
       <p className="text-xs text-slate-500 mt-6 flex items-center justify-center gap-2">
-        <ShieldCheck className="w-4 h-4 text-emerald-400" /> No downloader, cookies, login or DRM bypass. Videos, models and exports stay on D:.
+        <ShieldCheck className="w-4 h-4 text-emerald-400" /> Max 720p, no sign-in, cookies or DRM bypass. Videos, models and exports stay on D:.
       </p>
     </div>
   )

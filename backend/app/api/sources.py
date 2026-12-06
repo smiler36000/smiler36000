@@ -1,27 +1,34 @@
 """YouTube source API.
 
-GET  /api/sources/providers          YouTube capability catalogue
-POST /api/sources/url/check          validate a YouTube link; downloads nothing
-POST /api/sources/youtube/validate   YouTube link + public metadata (no media)
-POST /api/sources/url/import         refused: automatic YouTube retrieval is unavailable
+GET  /api/sources/providers              YouTube capability (and whether yt-dlp/Deno are installed)
+POST /api/sources/url/check              validate a YouTube link and read its public details (no media)
+POST /api/sources/youtube/validate       same, in the shape older screens expect
+POST /api/sources/url/import             queue retrieval (permission confirmation required)
+GET  /api/sources/url/imports            recent imports
+GET  /api/sources/url/imports/{id}       one import's progress
+POST /api/sources/url/imports/{id}/cancel
 
-ClipPilot is YouTube-only.  ``/url/check`` reports ``retrievable: false`` for
-a valid YouTube link because no authorised YouTube API returns the media
-file.  The only content path is the owner's own Studio/Takeout download,
-which is uploaded locally through ``/api/upload`` with the validated
-YouTube link attached as a reference.
+Retrieval runs on the separate single import worker; when ``auto_analyze``
+is set ("Get Clips") the analysis is queued as soon as the video passes
+FFprobe.
 """
 
+import threading
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
+from app.database import UrlImport, get_db
 from app.services.retrieval import inspect_source, prepare_import, provider_catalog
 from app.services.retrieval.base import ProviderUnavailable, RetrievalError
+from app.utils.job_manager import import_manager
 
 router = APIRouter(tags=["sources"])
+_import_lock = threading.Lock()
+ACTIVE = ("pending", "downloading", "checking")
 
 
 class ValidateRequest(BaseModel):
@@ -32,73 +39,98 @@ class ValidateRequest(BaseModel):
 class UrlRequest(BaseModel):
     url: str
     permission_confirmed: bool = False
-    # Kept for compatibility with older clients; they are not used.
     auto_analyze: bool = False
     length_preset: Optional[str] = None
     lookup: bool = True
 
 
+def import_to_dict(i: UrlImport) -> dict:
+    return {
+        "import_id": i.id, "url": i.url, "host": i.host, "kind": i.kind, "site": i.site,
+        "provider": i.provider, "retrieval_method": i.retrieval_method,
+        "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
+        "file_name": i.file_name, "message": i.message, "project_id": i.project_id,
+        "auto_analyze": bool(i.auto_analyze), "length_preset": i.length_preset,
+        "created_at": i.created_at, "completed_at": i.completed_at,
+    }
+
+
 @router.get("/providers")
 def list_sources():
-    """Supported source(s) and whether they return an actual video."""
     return {"providers": provider_catalog()}
 
 
 @router.post("/url/check")
-def check_url(body: UrlRequest):
-    """Validate a link and report whether an actual video can be retrieved.
-
-    This makes no video download.  A valid YouTube link returns its public
-    metadata with ``retrievable: false`` because no authorised YouTube API
-    returns the file.  Non-YouTube links are rejected with a clear message.
-    """
-    return inspect_source(body.url, lookup=body.lookup)
+async def check_url(body: UrlRequest):
+    """Validate a YouTube link and report whether the video can be retrieved. No download."""
+    return await run_in_threadpool(inspect_source, body.url, body.lookup)
 
 
 @router.post("/youtube/validate")
 async def validate_youtube(body: ValidateRequest):
-    """Validate a YouTube link and look up public metadata only.
-
-    Returns the parsed video id, canonical URL, oEmbed metadata and the
-    official owner-download links.  Never downloads media.
-    """
     data = await run_in_threadpool(inspect_source, body.url, body.lookup)
     yt = data.get("youtube") or {}
-    valid = bool(data.get("valid"))
     return {
-        "valid": valid,
-        "error": None if valid else data.get("error"),
+        "valid": bool(data.get("valid")),
+        "error": data.get("error"),
         "video_id": yt.get("video_id"),
         "canonical_url": yt.get("canonical_url"),
         "is_short": bool(yt.get("is_short")),
         "playlist_ignored": bool(yt.get("playlist_ignored")),
-        "metadata": yt.get("metadata"),
-        "links": yt.get("official_links") or {},
-        "retrievable": False,
-        "automatic_retrieval": False,
+        "metadata": data.get("metadata"),
+        "video": yt.get("video"),
+        "retrievable": bool(data.get("retrievable")),
         "content_retrieved": False,
-        "owner_file_required": True,
-        "authorized_methods": yt.get("authorized_methods") or [],
         "message": data.get("message"),
     }
 
 
 @router.post("/url/import")
-def start_url_import(body: UrlRequest):
-    """Refuse automatic retrieval with an explanation.
-
-    YouTube's official APIs do not expose media streams.  Use YouTube
-    Studio / Google Takeout to download your own video, then upload that
-    file through ``POST /api/upload`` with ``source_url`` set to the link.
-    """
+def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
     try:
-        prepare_import(body.url, permission_confirmed=bool(body.permission_confirmed))
-    except ProviderUnavailable as e:
+        info = prepare_import(body.url, permission_confirmed=bool(body.permission_confirmed))
+    except (ProviderUnavailable, RetrievalError) as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except RetrievalError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    raise HTTPException(
-        status_code=400,
-        detail="Automatic retrieval is unavailable. Download your own video in YouTube "
-               "Studio or Google Takeout, then choose that file here.",
-    )
+
+    with _import_lock:
+        active = db.query(UrlImport).filter(UrlImport.url == info["url"], UrlImport.status.in_(ACTIVE)).first()
+        if active:
+            raise HTTPException(status_code=409, detail="This video is already being retrieved")
+        imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
+                        provider=info["provider"], retrieval_method=info["method"],
+                        permission_confirmed=True, status="pending",
+                        auto_analyze=bool(body.auto_analyze),
+                        length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
+                        message="Waiting in the import queue")
+        db.add(imp)
+        db.commit()
+        db.refresh(imp)
+    import_manager.submit("url_import", imp.id)
+    return import_to_dict(imp)
+
+
+@router.get("/url/imports")
+def list_url_imports(db: Session = Depends(get_db)):
+    return [import_to_dict(i) for i in db.query(UrlImport).order_by(UrlImport.id.desc()).limit(20)]
+
+
+@router.get("/url/imports/{import_id}")
+def get_url_import(import_id: int, db: Session = Depends(get_db)):
+    imp = db.get(UrlImport, import_id)
+    if imp is None:
+        raise HTTPException(status_code=404, detail="Import not found")
+    return import_to_dict(imp)
+
+
+@router.post("/url/imports/{import_id}/cancel")
+def cancel_url_import(import_id: int, db: Session = Depends(get_db)):
+    imp = db.get(UrlImport, import_id)
+    if imp is None:
+        raise HTTPException(status_code=404, detail="Import not found")
+    if imp.status not in ACTIVE:
+        return import_to_dict(imp)
+    import_manager.cancel("url_import", imp.id)
+    if imp.status == "pending":
+        imp.status, imp.message = "cancelled", "Cancelled by user"
+        db.commit()
+    return import_to_dict(imp)

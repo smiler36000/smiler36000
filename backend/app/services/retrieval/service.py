@@ -1,10 +1,9 @@
 """Public entry points for YouTube link inspection and import preparation.
 
 ClipPilot is YouTube-only.  ``inspect_source`` validates a single YouTube
-video and reports public metadata plus the honest retrieval status.  It never
-downloads media.  ``prepare_import`` always refuses automatic retrieval,
-because no official YouTube API returns the video file; the owner path is a
-locally downloaded file uploaded through ``/api/upload``.
+video and reports its public details and whether it can be retrieved (no
+media is downloaded).  ``prepare_import`` validates the link and the user's
+permission confirmation for the yt-dlp download job.
 """
 
 from __future__ import annotations
@@ -55,9 +54,7 @@ def _unsupported(url: str, error: str = UNSUPPORTED_MESSAGE) -> dict:
 def inspect_source(url: str, lookup: bool = True) -> dict:
     """Validate a YouTube link and report what can/can't be retrieved.
 
-    No video is downloaded.  Public metadata may be fetched through YouTube's
-    official oEmbed endpoint.  ``retrievable`` is always false because no
-    authorised YouTube API returns the media stream.
+    No video is downloaded; yt-dlp reads the public details only.
     """
     if not (url or "").strip():
         return _unsupported(url, "Paste a YouTube video link.")
@@ -93,25 +90,25 @@ def inspect_source(url: str, lookup: bool = True) -> dict:
         }
 
     data = result.as_dict()
-    # A valid link is one where parsing produced a video id.  ``ok`` stays
-    # false because the media file itself is not retrievable.
-    data["valid"] = bool((data.get("youtube") or {}).get("video_id"))
+    data["valid"] = bool((data.get("youtube") or {}).get("valid"))
     return data
 
 
 def prepare_import(url: str, permission_confirmed: bool = False) -> Dict[str, str]:
-    """Validate a YouTube link; automatic retrieval is always refused.
-
-    Kept so an old client cannot silently create a download job.  The real
-    owner path is ``POST /api/upload`` with the Studio/Takeout file and the
-    validated YouTube link as ``source_url``.
-    """
+    """Validate a YouTube link for the download job.  No download starts here."""
     provider = _provider_for(url)
     if provider is None:
         raise RetrievalError(UNSUPPORTED_MESSAGE)
-    provider.prepare(url, permission_confirmed=permission_confirmed)
-    # ``prepare`` always raises for YouTube; this is unreachable.
-    raise ProviderUnavailable("YouTube media cannot be retrieved automatically.", provider="youtube")
+    canonical = provider.prepare(url, permission_confirmed=permission_confirmed)
+    return {
+        "url": canonical,
+        "host": "www.youtube.com",
+        "kind": "own",
+        "site": "YouTube",
+        "provider": provider.INFO.id,
+        "provider_name": provider.INFO.name,
+        "method": provider.INFO.method,
+    }
 
 
 def provider_catalog() -> List[dict]:
