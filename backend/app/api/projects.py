@@ -213,8 +213,13 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
     db.query(Transcript).filter(Transcript.project_id == project_id).delete()
     db.query(ProcessingJob).filter(ProcessingJob.project_id == project_id).delete()
     db.flush()  # clips/exports must be gone before their videos
+    from app.database import VideoSegment
+    from app.services.media_source import stored_files, video_dir
+    dirs_to_remove = []
     for v in db.query(Video).filter(Video.project_id == project_id).all():
-        files_to_remove.append(v.storage_path)
+        files_to_remove += stored_files(db, v)          # source file + clip sections
+        db.query(VideoSegment).filter(VideoSegment.video_id == v.id).delete()
+        dirs_to_remove.append(video_dir(v.id))
         files_to_remove.append(str(THUMBNAILS_DIR / f"video_{v.id}.jpg"))
         db.delete(v)
     db.flush()  # no ORM relationships are declared, so order deletes explicitly
@@ -227,5 +232,11 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
                 os.remove(path)
         except OSError as e:
             logger.warning(f"Could not delete {path}: {e}")
+    for d in dirs_to_remove:
+        try:
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        except OSError:
+            pass
 
     return {"message": "Project deleted successfully"}

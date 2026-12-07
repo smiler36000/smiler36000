@@ -101,6 +101,7 @@ async def analysis_preview(project_id: int, retranscribe: bool = False, db: Sess
             "has_audio": bool(info.get("has_audio")),
             "file_ok": "error" not in info,
             "browser_playable_likely": vcodec in _BROWSER_VIDEO and acodec in _BROWSER_AUDIO and ext in _BROWSER_EXT,
+            "media_mode": v.media_mode or "full",
             "stream_url": f"/api/media/videos/{v.id}",
             "thumbnail_url": f"/api/media/videos/{v.id}/thumbnail.jpg",
         })

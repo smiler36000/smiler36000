@@ -21,7 +21,7 @@ import { SpeakerTimeline } from "../components/SpeakerTimeline"
 import { TrimTimeline } from "../components/TrimTimeline"
 import { Tabs, cx } from "../components/ui"
 import { ExportFormat, useBrandKits, type FormatValue } from "../components/ExportFormat"
-import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, type Resolution, formatBytes, exportLabel } from "../api"
+import { api, poll, errorMessage, formatTime, type AspectRatio, type CaptionOptions, type Clip, type ClipSource, type ReframeInfo, type ReframeMode, type TightenOptions, type TightenStats, type ExportFile, type ExportStatus, type Project, type Quality, type Resolution, formatBytes, exportLabel } from "../api"
 
 const RATIOS: { value: AspectRatio; text: string; box: string }[] = [
   { value: "9:16", text: "Vertical (Shorts, Reels, TikTok)", box: "w-6 h-9" },
@@ -64,6 +64,26 @@ export const ClipEditor = () => {
   const [tab, setTab] = useState<"captions" | "format" | "details" | "export">("captions")
   const [playing, setPlaying] = useState(false)
   const [words, setWords] = useState<{ word: string; start: number; end: number }[]>([])
+  // Audio-first videos play the clip's section file: player time + offset = source time
+  const [source, setSource] = useState<ClipSource | null>(null)
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  const off = source?.offset ?? 0
+  const seek = (t: number) => {
+    if (videoRef.current) videoRef.current.currentTime = Math.max(0, t - off)
+  }
+
+  useEffect(() => {
+    if (!clip) return
+    let gone = false
+    setSourceError(null)
+    api
+      .clipSource(clip.id)
+      .then((s) => !gone && setSource(s))
+      .catch((e) => !gone && setSourceError(errorMessage(e)))
+    return () => {
+      gone = true
+    }
+  }, [clip?.id, clip?.start_time, clip?.end_time])
 
   useEffect(() => {
     if (!clipId) return
@@ -172,7 +192,7 @@ export const ClipEditor = () => {
     const v = videoRef.current
     if (!v) return
     stopAt.current = end
-    v.currentTime = start
+    v.currentTime = Math.max(0, start - off)
     v.play().catch(() => undefined)
   }
 
@@ -184,9 +204,10 @@ export const ClipEditor = () => {
     }
   }
 
-  const videoDuration = project?.video?.duration || Infinity
+  const videoDuration = Math.min(project?.video?.duration || Infinity, source?.mode === "audio_first" ? source.end : Infinity)
+  const minTime = source?.mode === "audio_first" ? source.start : 0
   const nudge = (which: "start" | "end", delta: number) => {
-    if (which === "start") setStart((s) => Math.max(0, Math.min(+(s + delta).toFixed(2), end - 1)))
+    if (which === "start") setStart((s) => Math.max(minTime, Math.min(+(s + delta).toFixed(2), end - 1)))
     else setEnd((e) => Math.min(videoDuration, Math.max(+(e + delta).toFixed(2), start + 1)))
   }
 
@@ -282,19 +303,33 @@ export const ClipEditor = () => {
               <CardDescription>Drag the purple handles, or set start and end from the playhead</CardDescription>
             </CardHeader>
             <CardContent>
-              {project.video && <VideoPlayer ref={videoRef} src={api.videoUrl(clip.video_id)} onTimeUpdate={onTime} onPlayingChange={setPlaying} />}
+              {project.video && source && (
+                <VideoPlayer ref={videoRef} src={source.url} onTimeUpdate={(t) => onTime(t + off)} onPlayingChange={setPlaying} />
+              )}
+              {project.video && !source && (
+                <div className="aspect-video rounded-xl bg-black/60 flex items-center justify-center text-sm text-slate-400 text-center px-6">
+                  {sourceError ? sourceError : "Fetching this clip's section from YouTube…"}
+                </div>
+              )}
+              {source?.mode === "audio_first" && (
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Low-storage mode: only {formatTime(source.start)}–{formatTime(source.end)} of the video is stored. Save a
+                  trim at the edge to fetch more.
+                </p>
+              )}
               <div className="mt-4">
                 <TrimTimeline
                   start={start}
                   end={end}
                   now={now}
                   videoDuration={videoDuration}
+                  minTime={minTime}
                   onChange={(a, b) => {
                     setStart(a)
                     setEnd(b)
                   }}
                   onSeek={(t) => {
-                    if (videoRef.current) videoRef.current.currentTime = t
+                    seek(t)
                   }}
                 />
               </div>
@@ -304,7 +339,7 @@ export const ClipEditor = () => {
                 duration={clip.end_time - clip.start_time}
                 refreshKey={`${clip.start_time}-${clip.end_time}`}
                 onSeek={(t) => {
-                  if (videoRef.current) videoRef.current.currentTime = t
+                  seek(t)
                 }}
               />
               <div className="flex flex-wrap items-center gap-2 mt-4">
@@ -369,7 +404,7 @@ export const ClipEditor = () => {
                         key={i}
                         type="button"
                         onClick={() => {
-                          if (videoRef.current) videoRef.current.currentTime = w.start
+                          seek(w.start)
                         }}
                         className={cx(
                           "rounded px-0.5 transition-colors",

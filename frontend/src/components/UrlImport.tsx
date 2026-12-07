@@ -40,8 +40,12 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
   const [job, setJob] = useState<UrlImportJob | null>(null)
   const [starting, setStarting] = useState(false)
   const stopPoll = useRef<(() => void) | null>(null)
+  const [freeBytes, setFreeBytes] = useState<number | null>(null)
 
   useEffect(() => () => stopPoll.current?.(), [])
+  useEffect(() => {
+    api.storage().then((s) => setFreeBytes(s.drive.free_bytes)).catch(() => undefined)
+  }, [])
 
   // Validate after a short pause. yt-dlp only reads the public details here.
   useEffect(() => {
@@ -247,6 +251,19 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
               </>
             )}
           </div>
+        )}
+
+        {freeBytes != null && freeBytes < 3 * 1024 ** 3 && (
+          <p className="text-sm text-amber-300 flex gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            Only {formatBytes(freeBytes)} free on the storage drive. ClipPilot keeps 1 GB free and will stop a
+            download or export rather than fill the drive.
+          </p>
+        )}
+        {video && video.duration >= 600 && (
+          <p className="text-[11px] text-slate-500 px-1">
+            Long video: ClipPilot downloads only the audio first, then just the parts of the video your clips need.
+          </p>
         )}
 
         {error && (

@@ -17,7 +17,7 @@ import uuid
 from typing import Optional, Dict, Any, Callable
 
 from app.config import (
-    TEMP_DIR,
+    TEMP_AUDIO_DIR,
     WHISPER_MODEL_SIZE,
     WHISPER_COMPUTE_TYPE,
     WHISPER_DEVICE,
@@ -52,6 +52,58 @@ def _load_wav_16k(path: str):
 
 
 ENVELOPE_HOP_SECONDS = 0.25
+# Long audio is transcribed in windows so RAM stays flat (~60 MB of samples
+# per 15-minute window instead of ~230 MB per hour for the whole file).
+CHUNK_SECONDS = 15 * 60
+CHUNK_THRESHOLD_SECONDS = 20 * 60
+CHUNK_TAIL_GUARD = 3.0   # a segment ending this close to a window edge is redone in the next window
+
+
+def wav_seconds(path: str) -> float:
+    import wave
+    with wave.open(path, "rb") as w:
+        return w.getnframes() / float(w.getframerate())
+
+
+def _load_wav_slice(path: str, start: float, seconds: float):
+    """float32 samples for [start, start+seconds) of a 16 kHz mono WAV."""
+    import wave
+    import numpy as np
+
+    with wave.open(path, "rb") as w:
+        if w.getframerate() != 16000 or w.getnchannels() != 1 or w.getsampwidth() != 2:
+            raise RuntimeError("Unexpected audio format from FFmpeg (need 16 kHz mono 16-bit)")
+        first = int(start * 16000)
+        w.setpos(min(first, w.getnframes()))
+        raw = w.readframes(int(seconds * 16000))
+    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+    del raw
+    audio /= 32768.0
+    return audio
+
+
+def envelope_streaming(path: str) -> dict:
+    """Same result as audio_envelope(whole file), reading 60 s at a time."""
+    import wave
+    import numpy as np
+
+    hop = int(16000 * ENVELOPE_HOP_SECONDS)
+    out = []
+    with wave.open(path, "rb") as w:
+        block = hop * 240                      # 60 s, a whole number of hops
+        while True:
+            raw = w.readframes(block)
+            if not raw:
+                break
+            a = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+            n = len(a) // hop
+            if n:
+                frames = a[: n * hop].reshape(n, hop)
+                rms = np.sqrt(np.mean(frames * frames, axis=1)) + 1e-9
+                out += [round(float(x), 1) for x in np.clip(20 * np.log10(rms), -90, 0)]
+            if len(a) < block:
+                break
+    return {"hop": ENVELOPE_HOP_SECONDS, "db": out}
 
 
 def audio_envelope(audio, sample_rate: int = 16000) -> dict:
@@ -72,10 +124,11 @@ def audio_envelope(audio, sample_rate: int = 16000) -> dict:
 def audio_envelope_for_video(video_path: str) -> dict:
     """Extract the audio (FFmpeg, to TEMP_DIR on D:) and measure loudness,
     without running Whisper. For transcripts saved before Phase 3."""
-    path = str(TEMP_DIR / f"audio_{uuid.uuid4().hex}.wav")
+    TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    path = str(TEMP_AUDIO_DIR / f"audio_{uuid.uuid4().hex}.wav")
     try:
         extract_audio_wav(video_path, path)
-        return audio_envelope(_load_wav_16k(path))
+        return envelope_streaming(path)
     finally:
         try:
             os.remove(path)
@@ -140,7 +193,8 @@ class TranscriptionService:
             FFmpegError / RuntimeError on failure.
         """
         report = progress or (lambda _f, _m: None)
-        audio_path = str(TEMP_DIR / f"audio_{uuid.uuid4().hex}.wav")
+        TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+        audio_path = str(TEMP_AUDIO_DIR / f"audio_{uuid.uuid4().hex}.wav")
         try:
             report(0.0, "Extracting audio")
             extract_audio_wav(video_path, audio_path)
@@ -151,36 +205,50 @@ class TranscriptionService:
             # Pass samples, not the path: faster-whisper's own decoder uses
             # PyAV, whose current release rejects an argument faster-whisper
             # 1.2.1 passes. FFmpeg already produced 16 kHz mono PCM.
-            audio = _load_wav_16k(audio_path)
-            envelope = audio_envelope(audio)
-            segments_iter, info = model.transcribe(
-                audio,
-                language=self.language,
-                beam_size=WHISPER_BEAM_SIZE,
-                vad_filter=True,
-                word_timestamps=True,
-            )
-            total = float(info.duration or 0.0)
-
+            total = wav_seconds(audio_path)
+            envelope = envelope_streaming(audio_path)
+            chunked = total > CHUNK_THRESHOLD_SECONDS
             segment_list = []
             word_timestamps = []
-            # Segments are produced lazily: iterate to actually transcribe
-            for seg in segments_iter:
-                text = seg.text.strip()
-                if text:
-                    segment_list.append(
-                        {"start": round(float(seg.start), 2), "end": round(float(seg.end), 2), "text": text}
-                    )
-                for w in seg.words or []:
-                    word_timestamps.append(
-                        {"word": w.word, "start": round(float(w.start), 2), "end": round(float(w.end), 2)}
-                    )
-                if total > 0:
-                    report(min(float(seg.end) / total, 1.0), "Transcribing")
+            language = None
+            pos = 0.0
+            while pos < total - 0.5:
+                window = CHUNK_SECONDS if chunked else total + 1
+                last = pos + window >= total
+                audio = _load_wav_slice(audio_path, pos, window)
+                segments_iter, info = model.transcribe(
+                    audio,
+                    language=self.language or language,
+                    beam_size=WHISPER_BEAM_SIZE,
+                    vad_filter=True,
+                    word_timestamps=True,
+                )
+                language = language or info.language
+                edge = pos + len(audio) / 16000.0
+                kept_end = None
+                # Segments are produced lazily: iterate to actually transcribe
+                for seg in segments_iter:
+                    s0, s1 = pos + float(seg.start), pos + float(seg.end)
+                    if not last and s1 > edge - CHUNK_TAIL_GUARD:
+                        break   # may be cut by the window edge: redo it in the next window
+                    text = seg.text.strip()
+                    if text:
+                        segment_list.append({"start": round(s0, 2), "end": round(s1, 2), "text": text})
+                    for w in seg.words or []:
+                        word_timestamps.append({"word": w.word, "start": round(pos + float(w.start), 2),
+                                                "end": round(pos + float(w.end), 2)})
+                    kept_end = s1
+                    if total > 0:
+                        report(min(s1 / total, 1.0), "Transcribing")
+                del audio
+                if last:
+                    break
+                # Next window starts where the last complete segment ended
+                pos = kept_end if kept_end and kept_end > pos + 30 else edge - CHUNK_TAIL_GUARD
 
             result = {
                 "text": " ".join(s["text"] for s in segment_list),
-                "language": info.language or "unknown",
+                "language": language or "unknown",
                 "duration": round(total, 2),
                 "segments": segment_list,
                 "word_timestamps": word_timestamps,

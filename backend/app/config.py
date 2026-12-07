@@ -109,7 +109,19 @@ os.environ.setdefault("DENO_DIR", str(CACHE_DIR / "deno"))
 YOUTUBE_MAX_HEIGHT = int(os.getenv("CLIPPILOT_YOUTUBE_MAX_HEIGHT", "720"))   # 720p keeps 8 GB RAM happy
 YOUTUBE_MAX_DURATION = 3 * 60 * 60                                           # 3 hours
 
-_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR, YTDLP_CACHE_DIR]
+# Low-storage ("audio-first") processing: long YouTube videos are analysed
+# from the audio stream only, then just the clip sections are fetched.
+TEMP_AUDIO_DIR = TEMP_DIR / "audio"          # transient WAVs for Whisper/speakers
+TEMP_SEGMENTS_DIR = TEMP_DIR / "segments"    # clip sections while they download
+WORKING_DIR = CLIPPILOT_STORAGE / "working"  # kept sources: video_<id>/audio.* + section files
+AUDIO_FIRST_MIN_SECONDS = int(os.getenv("CLIPPILOT_AUDIO_FIRST_MIN_SECONDS", str(10 * 60)))
+AUDIO_FIRST_MIN_BYTES = int(os.getenv("CLIPPILOT_AUDIO_FIRST_MIN_MB", "150")) * 1024 * 1024
+SEGMENT_PAD = 30.0          # seconds fetched either side of a clip (room to trim)
+SEGMENT_MERGE_GAP = 20.0    # sections closer than this are fetched as one
+MIN_FREE_BYTES = 1024 ** 3  # always leave 1 GB free on D:
+
+_STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR, YTDLP_CACHE_DIR,
+                 TEMP_AUDIO_DIR, TEMP_SEGMENTS_DIR, WORKING_DIR]
 
 
 def ensure_directories():

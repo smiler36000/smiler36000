@@ -95,6 +95,7 @@ def storage():
         "models": MODELS_DIR,
         "thumbnails": THUMBNAILS_DIR,
         "temp": TEMP_DIR,
+        "working": CLIPPILOT_STORAGE / "working",   # audio + clip sections (low-storage mode)
         "backups": CLIPPILOT_STORAGE / "backups",
     }
     result = {}

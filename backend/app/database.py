@@ -65,10 +65,31 @@ class Video(Base):
     duration = Column(Float, nullable=False)
     file_size = Column(Integer, nullable=False)
     mime_type = Column(String(100), nullable=True)
+    # "full": storage_path is the whole video.  "audio_first": storage_path is
+    # the audio stream only; video exists only as VideoSegment sections that
+    # are fetched from source_url for the clips.
+    media_mode = Column(String(20), nullable=True)
+    source_url = Column(String(500), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class VideoSegment(Base):
+    """A downloaded section of an audio-first video (absolute source times)."""
+    __tablename__ = "video_segments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    video_id = Column(Integer, ForeignKey("videos.id"), nullable=False, index=True)
+    offset = Column(Float, nullable=False)     # source time of the file's zero (measured)
+    start = Column(Float, nullable=False)      # usable range (picture AND sound), source times
+    end = Column(Float, nullable=False)
+    path = Column(String(500), nullable=False)
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    file_size = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
 class ProcessingJob(Base):
@@ -180,6 +201,7 @@ class UrlImport(Base):
     # "Get Clips": start analysis as soon as the video is in (the click is the approval)
     auto_analyze = Column(Boolean, default=False, nullable=False)
     length_preset = Column(String(10), nullable=True)
+    retrieval_mode = Column(String(20), nullable=True)   # auto | full | audio_first
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -250,11 +272,16 @@ _ADDED_COLUMNS = {
         "speaker_segments": "JSON",
         "speaker_info": "JSON",
     },
+    "videos": {
+        "media_mode": "VARCHAR(20)",
+        "source_url": "VARCHAR(500)",
+    },
     "url_imports": {
         "auto_analyze": "BOOLEAN NOT NULL DEFAULT 0",
         "length_preset": "VARCHAR(10)",
         "provider": "VARCHAR(30)",
         "retrieval_method": "VARCHAR(40)",
+        "retrieval_mode": "VARCHAR(20)",
     },
 }
 

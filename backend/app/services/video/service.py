@@ -656,8 +656,15 @@ def export_clip(
         if clip is None:
             raise ValueError(f"Clip {clip_id} not found")
         video = db.get(Video, clip.video_id)
-        if video is None or not os.path.isfile(video.storage_path):
+        if video is None:
             raise FileNotFoundError(f"Source video for clip {clip_id} is missing")
+        from app.services.media_source import resolve
+        # Audio-first videos: the clip's section (fetched now if needed)
+        src = resolve(db, video, clip.start_time, clip.end_time)
+        import shutil as _sh
+        from app.config import MIN_FREE_BYTES
+        if _sh.disk_usage(str(EXPORTS_DIR.parent)).free < MIN_FREE_BYTES:
+            raise RuntimeError("Not enough free space on the storage drive to export (keep at least 1 GB free).")
 
         from app.services.captions import transcript_for
         from app.services.video.tighten import TightenOptions, TimeMap, plan_cuts, remap_path, remap_words
@@ -681,7 +688,7 @@ def export_clip(
         kit = brand_store.get_kit(brand_kit_id)
         if brand_kit_id and kit is None:
             raise ValueError("The selected brand kit no longer exists")
-        fps_out = output_fps(fps, probe_video(video.storage_path).get("fps"))
+        fps_out = output_fps(fps, probe_video(src.path).get("fps"))
 
         ass_text = None
         if burn_subtitles:
@@ -701,7 +708,7 @@ def export_clip(
         reframe, _info = plan_reframe(db, clip, video, aspect, reframe_mode)
         if reframe and reframe.get("mode") == "follow" and len(keep) > 1:
             reframe = {**reframe, "path": remap_path(reframe["path"], tmap), "duration": out_len}
-        render_clip(video.storage_path, clip.start_time, clip.end_time, output_path,
+        render_clip(src.path, src.local(clip.start_time), src.local(clip.end_time), output_path,
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
                     reframe=reframe, segments=keep, normalize_audio=normalize_audio,
                     resolution=resolution, fps_out=fps_out, brand=brand_store.render_options(kit))
