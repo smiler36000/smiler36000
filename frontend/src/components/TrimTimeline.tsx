@@ -10,6 +10,7 @@ export const TrimTimeline = ({
   end,
   now,
   videoDuration,
+  minTime = 0,
   onChange,
   onSeek,
 }: {
@@ -17,6 +18,8 @@ export const TrimTimeline = ({
   end: number
   now: number
   videoDuration: number
+  /** Earliest time that has picture (clip sections of audio-first videos). */
+  minTime?: number
   onChange: (start: number, end: number) => void
   onSeek: (t: number) => void
 }) => {
@@ -24,7 +27,7 @@ export const TrimTimeline = ({
   const len = Math.max(1, end - start)
   const pad = Math.max(5, len * 0.4)
   const vMax = Number.isFinite(videoDuration) && videoDuration > 0 ? videoDuration : end + pad
-  const from = Math.max(0, start - pad)
+  const from = Math.max(minTime, start - pad)
   const to = Math.min(vMax, end + pad)
   const span = Math.max(1, to - from)
   const pct = (t: number) => ((Math.min(Math.max(t, from), to) - from) / span) * 100
@@ -38,7 +41,7 @@ export const TrimTimeline = ({
     e.stopPropagation()
     const move = (ev: PointerEvent) => {
       const t = +timeAt(ev.clientX).toFixed(2)
-      if (which === "start") onChange(Math.max(0, Math.min(t, end - 1)), end)
+      if (which === "start") onChange(Math.max(minTime, Math.min(t, end - 1)), end)
       else onChange(start, Math.min(vMax, Math.max(t, start + 1)))
     }
     const up = () => {

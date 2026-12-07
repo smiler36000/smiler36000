@@ -51,7 +51,13 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             imp.message = "Downloading from YouTube"
             db.commit()
 
-        result = yd.download(imp.url, on_progress, cancel.is_set)
+        mode = choose_mode(imp, cancel)
+        audio_first = mode == "audio_first"
+        imp.retrieval_mode = mode
+        imp.message = ("Downloading the audio only (clip sections are fetched after analysis)"
+                       if audio_first else "Downloading from YouTube")
+        db.commit()
+        result = yd.download(imp.url, on_progress, cancel.is_set, audio_only=audio_first)
         work_dir = result["work_dir"]
         meta = result["info"]
         got = result["bytes"]
@@ -65,14 +71,14 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             probe = probe_video(result["path"])
         except FFmpegError as e:
             raise yd.YouTubeRetrievalError(f"The downloaded file isn't a readable video: {e}")
-        if not probe.get("width"):
+        if not audio_first and not probe.get("width"):
             raise yd.YouTubeRetrievalError("The downloaded file has no video stream.")
         if not probe.get("has_audio"):
             raise yd.YouTubeRetrievalError("The downloaded video has no audio track, so there's nothing to transcribe.")
         if cancel.is_set():
             raise yd.RetrievalCancelled()
 
-        ext = os.path.splitext(result["path"])[1].lower() or ".mp4"
+        ext = os.path.splitext(result["path"])[1].lower() or (".m4a" if audio_first else ".mp4")
         UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
         final = str(UPLOADS_DIR / f"{uuid.uuid4().hex}{ext}")
         os.replace(result["path"], final)      # same drive: a move, not a copy
@@ -96,7 +102,9 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             storage_path=final,
             duration=probe.get("duration") or 0.0,
             file_size=got,
-            mime_type=f"video/{ext.lstrip('.')}",
+            mime_type=f"{'audio' if audio_first else 'video'}/{ext.lstrip('.')}",
+            media_mode=mode,
+            source_url=imp.url[:500],
         ))
         project.video_count = 1
         project.total_duration = probe.get("duration") or 0.0
@@ -118,7 +126,9 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
                 process_options[job.id] = {"durations": {k: v for k, v in preset.items() if k != "label"}}
             queued_job = job.id
         imp.status, imp.completed_at = "completed", utcnow()
-        imp.message = f"Retrieved {got / 1024 ** 2:.1f} MB from YouTube ({probe.get('width')}×{probe.get('height')})"
+        imp.message = (f"Retrieved the audio ({got / 1024 ** 2:.1f} MB); clip sections are fetched after analysis"
+                       if audio_first else
+                       f"Retrieved {got / 1024 ** 2:.1f} MB from YouTube ({probe.get('width')}×{probe.get('height')})")
         db.commit()
         committed = True
         if queued_job:
@@ -153,6 +163,25 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             except OSError:
                 pass
         db.close()
+
+
+def choose_mode(imp, cancel) -> str:
+    """full | audio_first.  "auto" picks audio-first for long or large videos,
+    where downloading the whole picture would waste storage."""
+    from app.config import AUDIO_FIRST_MIN_BYTES, AUDIO_FIRST_MIN_SECONDS
+
+    wanted = (imp.retrieval_mode or "auto").lower()
+    if wanted in ("full", "audio_first"):
+        return wanted
+    try:
+        summary = yd.inspect(imp.url)
+    except yd.YouTubeRetrievalError:
+        return "full"            # the download itself will report the real problem
+    if cancel.is_set():
+        raise yd.RetrievalCancelled()
+    duration = summary.get("duration") or 0
+    est = summary.get("estimated_bytes") or 0
+    return "audio_first" if duration >= AUDIO_FIRST_MIN_SECONDS or est >= AUDIO_FIRST_MIN_BYTES else "full"
 
 
 def _finish(db, import_id: int, status: str, message: str) -> None:

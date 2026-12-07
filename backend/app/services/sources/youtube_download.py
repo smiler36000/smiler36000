@@ -224,6 +224,21 @@ def estimate_size(formats: list, duration: float) -> Optional[int]:
 
 # --------------------------------------------------------------------------- download
 
+def audio_format_selector() -> str:
+    # A modest-bitrate audio stream is plenty for Whisper (it resamples to
+    # 16 kHz mono) and is ~0.4-0.6 MB per minute instead of ~5+ MB for video.
+    return "ba[abr>=40][abr<=96]/ba[abr<=160]/ba/b[height<=360]"
+
+
+def section_format_selector() -> str:
+    """Separate video + audio over plain HTTPS so FFmpeg can seek with range
+    requests and fetch only the needed bytes."""
+    h = YOUTUBE_MAX_HEIGHT
+    return (f"bv*[height<={h}][vcodec^=avc1][protocol=https]+ba[ext=m4a][protocol=https]/"
+            f"bv*[height<={h}][protocol=https]+ba[protocol=https]/"
+            f"b[height<={h}][protocol=https]")
+
+
 def format_selector() -> str:
     h = YOUTUBE_MAX_HEIGHT
     # Prefer H.264 MP4 + AAC (fast to decode, no re-encode needed for merging),
@@ -235,7 +250,7 @@ def format_selector() -> str:
 
 
 def download(url: str, on_progress: Callable[[int, Optional[int]], None],
-             is_cancelled: Callable[[], bool]) -> dict:
+             is_cancelled: Callable[[], bool], audio_only: bool = False) -> dict:
     """Download one permitted YouTube video into a private temp folder on D:.
 
     Returns {"path", "bytes", "info"} for the merged MP4.  The caller moves
@@ -276,9 +291,9 @@ def download(url: str, on_progress: Callable[[int, Optional[int]], None],
 
     opts = {
         **_base_options(),
-        "format": format_selector(),
-        "merge_output_format": "mp4",
-        "outtmpl": {"default": str(work_dir / "video.%(ext)s")},
+        "format": audio_format_selector() if audio_only else format_selector(),
+        **({} if audio_only else {"merge_output_format": "mp4"}),
+        "outtmpl": {"default": str(work_dir / ("audio.%(ext)s" if audio_only else "video.%(ext)s"))},
         "paths": {"home": str(work_dir), "temp": str(work_dir)},
         "progress_hooks": [hook],
         "max_filesize": MAX_VIDEO_SIZE,
@@ -315,15 +330,147 @@ def download(url: str, on_progress: Callable[[int, Optional[int]], None],
         cleanup(work_dir)
         raise RetrievalCancelled()
 
-    candidates = [p for p in work_dir.iterdir() if p.is_file() and p.suffix.lower() in (".mp4", ".mkv", ".webm")
+    exts = (".m4a", ".webm", ".opus", ".mp4", ".mka") if audio_only else (".mp4", ".mkv", ".webm")
+    stem = "audio" if audio_only else "video"
+    candidates = [p for p in work_dir.iterdir() if p.is_file() and p.suffix.lower() in exts
                   and ".part" not in p.name and not p.name.endswith((".f", ".temp"))]
     # The merged result is "video.<ext>"; format-specific pieces are "video.f137.mp4"
-    merged = [p for p in candidates if p.stem == "video"]
+    merged = [p for p in candidates if p.stem == stem]
     chosen = (merged or candidates or [None])[0]
     if chosen is None:
         cleanup(work_dir)
         raise YouTubeRetrievalError("yt-dlp finished but no video file was produced.")
     return {"path": str(chosen), "bytes": chosen.stat().st_size, "info": summarise(info), "work_dir": str(work_dir)}
+
+
+def estimate_audio_size(info_formats: list, duration: float) -> Optional[int]:
+    auds = [f for f in info_formats or [] if f.get("vcodec") in (None, "none") and f.get("acodec") not in (None, "none")]
+    def size(f):
+        return f.get("filesize") or f.get("filesize_approx") or (int(f["abr"] * 1000 / 8 * duration) if f.get("abr") and duration else 0)
+    small = [size(f) for f in auds if f.get("abr") and 40 <= f["abr"] <= 96]
+    return min(small or [size(f) for f in auds] or [0]) or None
+
+
+def section_streams(url: str) -> dict:
+    """Fresh stream URLs (they expire after a few hours) for section fetches.
+
+    Returns {"video": {url, headers}, "audio": {url, headers} | None, "height"}.
+    Only public, non-DRM HTTPS streams are used.
+    """
+    status = retrieval_status()
+    if not status["available"]:
+        raise YouTubeRetrievalError(f"YouTube retrieval isn't set up: {status['reason']}")
+    import yt_dlp
+
+    try:
+        with yt_dlp.YoutubeDL({**_base_options(), "skip_download": True, "format": section_format_selector()}) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as e:
+        raise YouTubeRetrievalError(friendly_error(str(e)))
+    chosen = info.get("requested_formats") or [info]
+    if any(f.get("has_drm") for f in chosen):
+        raise YouTubeRetrievalError("This video is DRM-protected. ClipPilot doesn't circumvent DRM.")
+    vid = next((f for f in chosen if f.get("vcodec") not in (None, "none")), None)
+    aud = next((f for f in chosen if f is not vid and f.get("acodec") not in (None, "none")), None)
+    if vid is None or not vid.get("url"):
+        raise YouTubeRetrievalError("YouTube didn't offer a seekable video stream for this video.")
+    pack = lambda f: {"url": f["url"], "headers": f.get("http_headers") or info.get("http_headers") or {}}
+    return {"video": pack(vid), "audio": pack(aud) if aud else None, "height": vid.get("height")}
+
+
+def _header_args(headers: dict) -> list:
+    keep = {k: v for k, v in (headers or {}).items() if k.lower() in ("user-agent", "referer", "origin", "accept-language")}
+    if not keep:
+        return []
+    return ["-headers", "".join(f"{k}: {v}\r\n" for k, v in keep.items())]
+
+
+def fetch_section(streams: dict, start: float, end: float, out_path: str,
+                  is_cancelled: Callable[[], bool] = lambda: False) -> dict:
+    """Fetch only [start, end] of the video with FFmpeg HTTP range requests.
+
+    Stream copy (no re-encode).  The copy starts at the keyframe at or before
+    ``start``, so the *actual* first timestamp is measured with ``-copyts`` +
+    FFprobe instead of assumed; the file is then remuxed to start at zero and
+    the measured offset is returned.  Returns {"path", "start", "end", "bytes"}.
+    """
+    import json
+    import subprocess
+
+    from app.config import FFMPEG_EXE, FFPROBE_EXE, MIN_FREE_BYTES, TEMP_SEGMENTS_DIR
+
+    TEMP_SEGMENTS_DIR.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(str(TEMP_SEGMENTS_DIR)).free < MIN_FREE_BYTES + 100 * 1024 ** 2:
+        raise YouTubeRetrievalError("Not enough free space on the storage drive to fetch the clip section.")
+    tmp = str(TEMP_SEGMENTS_DIR / f"sect_{uuid.uuid4().hex}.mkv")
+    dur = max(1.0, end - start)
+    cmd = [str(FFMPEG_EXE), "-v", "error", "-nostdin", "-y",
+           "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+           *_header_args(streams["video"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["video"]["url"]]
+    if streams.get("audio"):
+        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
+                *_header_args(streams["audio"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["audio"]["url"],
+                "-map", "0:v:0", "-map", "1:a:0"]
+    else:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
+    # -copyts keeps source timestamps so the real first frame can be measured
+    cmd += ["-to", f"{end:.3f}", "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled", tmp]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        while True:
+            try:
+                _, err = proc.communicate(timeout=1)
+                break
+            except subprocess.TimeoutExpired:
+                if is_cancelled():
+                    proc.kill()
+                    proc.communicate()
+                    raise RetrievalCancelled()
+        if proc.returncode != 0 or not os.path.exists(tmp):
+            raise YouTubeRetrievalError(friendly_error((err or b"").decode("utf-8", "replace")[-400:]
+                                                       or "FFmpeg could not fetch the section"))
+        probe = subprocess.run([str(FFPROBE_EXE), "-v", "error", "-show_entries", "format=start_time,duration",
+                                "-of", "json", tmp], capture_output=True, text=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        fmt = (json.loads(probe.stdout or "{}").get("format") or {})
+        # Absolute source time of the earliest packet (the keyframe at/before
+        # ``start``); after the remux below this becomes the file's zero.
+        offset = float(fmt.get("start_time") or start)
+        # Normalise timestamps to zero (stream copy, a few MB) for players/FFmpeg
+        r = subprocess.run([str(FFMPEG_EXE), "-v", "error", "-nostdin", "-y", "-i", tmp, "-map", "0",
+                            "-c", "copy", "-movflags", "+faststart", "-avoid_negative_ts", "make_zero", out_path],
+                           capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0 or not os.path.exists(out_path):
+            raise YouTubeRetrievalError("FFmpeg couldn't finalise the clip section.")
+        # Usable range = where BOTH picture and sound exist (video may start a
+        # few seconds early at its keyframe; audio starts at ``start``).
+        p = subprocess.run([str(FFPROBE_EXE), "-v", "error", "-show_entries", "stream=codec_type,start_time,duration",
+                            "-of", "json", out_path], capture_output=True, text=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        streams = [s for s in (json.loads(p.stdout or "{}").get("streams") or []) if s.get("duration")]
+        if not any(s.get("codec_type") == "video" for s in streams):
+            raise YouTubeRetrievalError("The fetched clip section has no video.")
+        begins = [float(s.get("start_time") or 0) for s in streams]
+        ends = [float(s.get("start_time") or 0) + float(s["duration"]) for s in streams]
+        covered_start, covered_end = offset + max(begins), offset + min(ends)
+        if covered_end - covered_start <= 0.5:
+            raise YouTubeRetrievalError("The fetched clip section is empty.")
+        return {"path": out_path, "offset": offset, "start": covered_start, "end": covered_end,
+                "bytes": os.path.getsize(out_path)}
+    except BaseException:
+        if os.path.exists(out_path):
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+        raise
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def cleanup(work_dir) -> None:

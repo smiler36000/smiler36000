@@ -42,6 +42,7 @@ class UrlRequest(BaseModel):
     auto_analyze: bool = False
     length_preset: Optional[str] = None
     lookup: bool = True
+    retrieval_mode: Optional[str] = None     # auto (default) | full | audio_first
 
 
 def import_to_dict(i: UrlImport) -> dict:
@@ -51,6 +52,7 @@ def import_to_dict(i: UrlImport) -> dict:
         "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
         "file_name": i.file_name, "message": i.message, "project_id": i.project_id,
         "auto_analyze": bool(i.auto_analyze), "length_preset": i.length_preset,
+        "retrieval_mode": i.retrieval_mode,
         "created_at": i.created_at, "completed_at": i.completed_at,
     }
 
@@ -101,6 +103,7 @@ def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
                         permission_confirmed=True, status="pending",
                         auto_analyze=bool(body.auto_analyze),
                         length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
+                        retrieval_mode=body.retrieval_mode if body.retrieval_mode in ("full", "audio_first") else "auto",
                         message="Waiting in the import queue")
         db.add(imp)
         db.commit()

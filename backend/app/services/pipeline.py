@@ -96,6 +96,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         share = 100.0 / len(videos)
         all_clips = []
         kept_total = 0
+        section_note: list = []
         for n, video in enumerate(videos):
             base = n * share
 
@@ -205,6 +206,28 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                 ))
             all_clips.extend(found)
 
+            # 4. Audio-first videos: fetch only the picture for the clips
+            from app.services import media_source
+            if media_source.is_audio_first(video):
+                db.flush()
+                wanted = [(c.start_time, c.end_time) for c in db.query(Clip).filter(
+                    Clip.video_id == video.id, Clip.status != "rejected")]
+                ranges = media_source.merge_ranges(wanted, video.duration)
+                db.commit()      # clips are safe even if a section fetch fails
+                from app.services.sources import youtube_download as yd
+
+                def on_sections(done, total, _b=base):
+                    progress(_b + share * (0.92 + 0.07 * (done / max(1, total))),
+                             f"Fetching clip sections {done}/{total} ({video.filename})", force=True)
+                try:
+                    media_source.fetch_ranges(db, video, ranges, on_sections, cancel.is_set)
+                except yd.RetrievalCancelled:
+                    raise TranscriptionCancelled()
+                except (yd.YouTubeRetrievalError, media_source.MediaUnavailable) as e:
+                    # Clips stay; sections are fetched again when previewed/exported
+                    logger.warning(f"Section fetch for video {video.id} failed: {e}")
+                    section_note.append(str(e))
+
         db.flush()
         project.clip_count = db.query(Clip).filter(Clip.project_id == project.id).count()
         project.total_duration = sum(v.duration or 0 for v in videos)
@@ -219,6 +242,8 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             job.message = f"No additional clips found{kept_note}"
         else:
             job.message = f"No clip of {settings.min_clip_duration}-{settings.max_clip_duration} s of speech was found"
+        if section_note:
+            job.message += f" (clip sections not fetched yet: {section_note[0][:160]})"
         job.completed_at = utcnow()
         db.commit()
         logger.info(f"Processing job {job_id} completed: {len(all_clips)} clips")
@@ -242,10 +267,11 @@ def _detect_speakers(video, num_speakers, cancel: threading.Event, on_progress):
     """Extract the audio once more (a few seconds) and run speaker detection."""
     import os
     import uuid
-    from app.config import TEMP_DIR
+    from app.config import TEMP_AUDIO_DIR
     from app.services.video.service import extract_audio_wav
 
-    wav = str(TEMP_DIR / f"audio_{uuid.uuid4().hex}.wav")
+    TEMP_AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    wav = str(TEMP_AUDIO_DIR / f"audio_{uuid.uuid4().hex}.wav")
     try:
         extract_audio_wav(video.storage_path, wav)
         r = speaker_service.run_on_wav(wav, num_speakers, progress=on_progress, cancelled=cancel.is_set)
@@ -359,6 +385,8 @@ def clean_leftover_files() -> list:
 
     patterns = [
         str(TEMP_DIR / "audio_*.wav"),
+        str(TEMP_DIR / "audio" / "audio_*.wav"),
+        str(TEMP_DIR / "segments" / "sect_*"),
         str(TEMP_DIR / "subs_*.ass"),
         str(TEMP_DIR / "render_*"),
         str(TEMP_DIR / "thumb_*.jpg"),

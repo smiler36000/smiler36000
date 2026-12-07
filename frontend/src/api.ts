@@ -121,6 +121,14 @@ export interface YouTubeValidation {
   message?: string | null
 }
 
+export interface ClipSource {
+  mode: "full" | "audio_first"
+  url: string
+  offset: number
+  start: number
+  end: number
+}
+
 export type ImportStatus = "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
 
 export interface UrlImportJob {
@@ -514,6 +522,9 @@ export const api = {
     return request<Clip[]>(`/api/clips${q.toString() ? "?" + q : ""}`)
   },
   getClip: (id: number) => request<Clip>(`/api/clips/${id}`),
+  /** Playable media for a clip: the whole video, or (audio-first videos) the
+   *  clip's fetched section. Player time + offset = source time. */
+  clipSource: (id: number) => request<ClipSource>(`/api/clips/${id}/source`),
   updateClip: (id: number, changes: Partial<Pick<Clip, "title" | "start_time" | "end_time" | "status">>) =>
     request<Clip>(`/api/clips/${id}`, json("PUT", changes)),
   deleteClip: (id: number) => request<{ message: string }>(`/api/clips/${id}`, { method: "DELETE" }),

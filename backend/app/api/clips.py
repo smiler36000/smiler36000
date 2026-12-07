@@ -273,7 +273,7 @@ async def caption_preview(clip_id: int, body: CaptionPreviewRequest, db: Session
     with the given caption options. Saved in ClipPilotData/temp/previews."""
     clip = _get_clip(db, clip_id)
     video = db.get(Video, clip.video_id)
-    if not video or not os.path.isfile(video.storage_path):
+    if not video:
         raise HTTPException(status_code=404, detail="Source video missing")
     words, segments, _e = caption_words_for(db, clip)
     in_clip = words_in_clip(words, clip.start_time, clip.end_time)
@@ -290,8 +290,9 @@ async def caption_preview(clip_id: int, body: CaptionPreviewRequest, db: Session
         full, _info = await run_in_threadpool(plan_reframe, db, clip, video, body.aspect_ratio, body.reframe)
         reframe = _shift_reframe(full, start - clip.start_time, end - start)
     try:
+        src = await run_in_threadpool(_resolve_or_404, db, video, clip.start_time, clip.end_time)
         await run_in_threadpool(
-            render_clip, video.storage_path, start, end, str(out),
+            render_clip, src.path, src.local(start), src.local(end), str(out),
             aspect=body.aspect_ratio, quality="low", ass_text=ass, work_dir=str(TEMP_DIR),
             reframe=reframe,
         )
@@ -352,7 +353,7 @@ async def reframe_info(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9
     """Analyse faces/scenes in the clip (cached) and show the planned framing."""
     clip = _get_clip(db, clip_id)
     video = db.get(Video, clip.video_id)
-    if not video or not os.path.isfile(video.storage_path):
+    if not video:
         raise HTTPException(status_code=404, detail="Source video missing")
     t0 = time.time()
     try:
@@ -381,10 +382,11 @@ async def reframe_sheet(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "
     analysis = rf.from_cache(clip.reframe_cache["analysis"]) if clip.reframe_cache else None
     n = 6
     times = [clip.start_time + (clip.end_time - clip.start_time) * (i + 0.5) / n for i in range(n)]
+    src = await run_in_threadpool(_resolve_or_404, db, video, clip.start_time, clip.end_time)
 
     def grab(t):
         proc = __import__("subprocess").run(
-            [str(FFMPEG_EXE), "-v", "error", "-ss", f"{t:.2f}", "-i", video.storage_path, "-frames:v", "1",
+            [str(FFMPEG_EXE), "-v", "error", "-ss", f"{src.local(t):.2f}", "-i", src.path, "-frames:v", "1",
              "-vf", "scale=480:-2", "-f", "image2pipe", "-vcodec", "png", "-"],
             capture_output=True, creationflags=getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
         return cv2.imdecode(np.frombuffer(proc.stdout, np.uint8), cv2.IMREAD_COLOR)
@@ -523,3 +525,37 @@ def save_metadata(clip_id: int, body: MetadataUpdate, db: Session = Depends(get_
     clip.social_metadata = meta
     db.commit()
     return get_metadata(clip_id, db)
+
+
+def _resolve_or_404(db, video, start, end):
+    from app.services.media_source import MediaUnavailable, resolve
+    try:
+        return resolve(db, video, start, end)
+    except MediaUnavailable as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@router.get("/{clip_id}/source")
+async def clip_source(clip_id: int, db: Session = Depends(get_db)):
+    """Playable media for the editor/preview: a URL plus the source time of
+    the file's zero (``offset``) and the range it covers.  For audio-first
+    videos the clip's section is fetched first if it isn't stored yet."""
+    from app.services.media_source import SEGMENT_PAD, covering, is_audio_first
+
+    clip = _get_clip(db, clip_id)
+    video = db.get(Video, clip.video_id)
+    if not video:
+        raise HTTPException(status_code=404, detail="Source video missing")
+    if not is_audio_first(video):
+        return {"mode": "full", "url": f"/api/media/videos/{video.id}", "offset": 0.0,
+                "start": 0.0, "end": video.duration}
+    # Room to trim: cover the clip plus padding when possible
+    a = max(0.0, clip.start_time - SEGMENT_PAD / 2)
+    b = min(video.duration or clip.end_time, clip.end_time + SEGMENT_PAD / 2)
+    # Fetches more when the clip was trimmed up to its section's edge
+    await run_in_threadpool(_resolve_or_404, db, video, a, b)
+    seg = covering(db, video, a, b) or covering(db, video, clip.start_time, clip.end_time)
+    if seg is None:
+        raise HTTPException(status_code=409, detail="This clip's part of the video isn't available yet.")
+    return {"mode": "audio_first", "url": f"/api/media/sections/{seg.id}", "offset": seg.offset,
+            "start": seg.start, "end": seg.end}

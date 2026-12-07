@@ -27,7 +27,7 @@ import {
   Film,
 } from "lucide-react"
 import { Button, EmptyState, PageHeader, StatusBadge, ProgressBar, ScoreRing, Skeleton, Tabs, Select, cx } from "../components/ui"
-import { api, poll, errorMessage, formatTime, type Clip, type JobStatus, type Project } from "../api"
+import { api, poll, errorMessage, formatTime, type Clip, type ClipSource, type JobStatus, type Project } from "../api"
 import { ProjectThumb } from "./Dashboard"
 
 const ACTIVE = ["pending", "transcribing", "analysing"]
@@ -139,6 +139,13 @@ const ProcessingPanel = ({ job, onCancel, title }: { job: JobStatus; onCancel: (
 // ------------------------------------------------------------------ clip preview modal
 const PreviewModal = ({ clip, onClose }: { clip: Clip; onClose: () => void }) => {
   const ref = useRef<HTMLVideoElement>(null)
+  // Whole video, or the clip's fetched section (low-storage mode)
+  const [source, setSource] = useState<ClipSource | null>(null)
+  const [sourceError, setSourceError] = useState<string | null>(null)
+  useEffect(() => {
+    api.clipSource(clip.id).then(setSource).catch((e) => setSourceError(errorMessage(e)))
+  }, [clip.id])
+  const off = source?.offset ?? 0
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose()
     window.addEventListener("keydown", onKey)
@@ -161,16 +168,22 @@ const PreviewModal = ({ clip, onClose }: { clip: Clip; onClose: () => void }) =>
           </button>
         </div>
         <div className="bg-black rounded-xl overflow-hidden aspect-video">
-          <video
-            ref={ref}
-            src={`${api.videoUrl(clip.video_id)}#t=${clip.start_time.toFixed(2)},${clip.end_time.toFixed(2)}`}
-            controls
-            autoPlay
-            className="w-full h-full object-contain"
-            onTimeUpdate={(e) => {
-              if (e.currentTarget.currentTime >= clip.end_time) e.currentTarget.pause()
-            }}
-          />
+          {source ? (
+            <video
+              ref={ref}
+              src={`${source.url}#t=${Math.max(0, clip.start_time - off).toFixed(2)},${Math.max(0, clip.end_time - off).toFixed(2)}`}
+              controls
+              autoPlay
+              className="w-full h-full object-contain"
+              onTimeUpdate={(e) => {
+                if (e.currentTarget.currentTime + off >= clip.end_time) e.currentTarget.pause()
+              }}
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-sm text-slate-400 px-6 text-center">
+              {sourceError || "Loading the clip…"}
+            </div>
+          )}
         </div>
       </div>
     </div>,

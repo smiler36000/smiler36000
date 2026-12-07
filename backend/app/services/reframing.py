@@ -49,7 +49,9 @@ def get_analysis(db, clip: Clip, video: Video) -> rf.ReframeAnalysis:
     cache = clip.reframe_cache or {}
     if cache.get("key") == key and cache.get("analysis"):
         return rf.from_cache(cache["analysis"])
-    analysis = rf.analyse(video.storage_path, clip.start_time, clip.end_time, str(FFMPEG_EXE))
+    from app.services.media_source import resolve
+    src = resolve(db, video, clip.start_time, clip.end_time)
+    analysis = rf.analyse(src.path, src.local(clip.start_time), src.local(clip.end_time), str(FFMPEG_EXE))
     clip.reframe_cache = {"key": key, "analysis": rf.to_cache(analysis)}
     db.commit()
     return analysis
