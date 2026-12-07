@@ -1,26 +1,34 @@
-"""Video source API: YouTube link validation and public metadata.
+"""YouTube source API.
 
-POST /api/sources/youtube/validate  {"url": "...", "lookup": true}
+GET  /api/sources/providers              YouTube capability (and whether yt-dlp/Deno are installed)
+POST /api/sources/url/check              validate a YouTube link and read its public details (no media)
+POST /api/sources/youtube/validate       same, in the shape older screens expect
+POST /api/sources/url/import             queue retrieval (permission confirmation required)
+GET  /api/sources/url/imports            recent imports
+GET  /api/sources/url/imports/{id}       one import's progress
+POST /api/sources/url/imports/{id}/cancel
 
-Nothing is downloaded. The response tells the UI whether the link is a
-single YouTube video, its public title (via oEmbed, if available), and the
-official places where the owner can download it.
+Retrieval runs on the separate single import worker; when ``auto_analyze``
+is set ("Get Clips") the analysis is queued as soon as the video passes
+FFprobe.
 """
 
+import threading
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from app.services.sources.youtube import (
-    YouTubeLinkError,
-    fetch_oembed,
-    official_download_links,
-    parse_youtube_url,
-)
+from app.database import UrlImport, get_db
+from app.services.retrieval import inspect_source, prepare_import, provider_catalog
+from app.services.retrieval.base import ProviderUnavailable, RetrievalError
+from app.utils.job_manager import import_manager
 
 router = APIRouter(tags=["sources"])
+_import_lock = threading.Lock()
+ACTIVE = ("pending", "downloading", "checking")
 
 
 class ValidateRequest(BaseModel):
@@ -28,87 +36,75 @@ class ValidateRequest(BaseModel):
     lookup: bool = True
 
 
-@router.post("/youtube/validate")
-async def validate_youtube(body: ValidateRequest):
-    try:
-        info = parse_youtube_url(body.url)
-    except YouTubeLinkError as e:
-        return {"valid": False, "error": str(e)}
-
-    metadata = await run_in_threadpool(fetch_oembed, info["video_id"]) if body.lookup else None
-    return {
-        "valid": True,
-        **info,
-        "metadata": metadata,
-        "links": official_download_links(info["video_id"]),
-        "downloads_video": False,  # explicit: ClipPilot never downloads from YouTube
-    }
-
-
-# ------------------------------------------------------------------ direct URL import (Phase 8)
-# POST /api/sources/url/check              {"url"}  -> is the link allowed? (no download)
-# POST /api/sources/url/import             {"url", "permission_confirmed"}  -> queue a download
-# GET  /api/sources/url/imports            recent imports
-# GET  /api/sources/url/imports/{id}       status
-# POST /api/sources/url/imports/{id}/cancel
-
-from fastapi import Depends, HTTPException  # noqa: E402
-from sqlalchemy.orm import Session  # noqa: E402
-
-from app.database import UrlImport, get_db  # noqa: E402
-from app.services.sources import url_import as ui  # noqa: E402
-from app.utils.job_manager import import_manager  # noqa: E402
-
-
 class UrlRequest(BaseModel):
     url: str
     permission_confirmed: bool = False
-    # "Get Clips": analyse automatically once the video is in
     auto_analyze: bool = False
     length_preset: Optional[str] = None
+    lookup: bool = True
 
 
 def import_to_dict(i: UrlImport) -> dict:
     return {
         "import_id": i.id, "url": i.url, "host": i.host, "kind": i.kind, "site": i.site,
+        "provider": i.provider, "retrieval_method": i.retrieval_method,
         "status": i.status, "progress": i.progress, "bytes_done": i.bytes_done, "bytes_total": i.bytes_total,
-        "file_name": i.file_name, "message": i.message, "project_id": i.project_id, "auto_analyze": bool(i.auto_analyze),
+        "file_name": i.file_name, "message": i.message, "project_id": i.project_id,
+        "auto_analyze": bool(i.auto_analyze), "length_preset": i.length_preset,
         "created_at": i.created_at, "completed_at": i.completed_at,
     }
 
 
+@router.get("/providers")
+def list_sources():
+    return {"providers": provider_catalog()}
+
+
 @router.post("/url/check")
-def check_url(body: UrlRequest):
-    """Checks the link only (format, https, platform rules). Nothing is downloaded."""
-    try:
-        info = ui.classify(body.url)
-    except ui.UrlImportError as e:
-        return {"ok": False, "error": str(e)}
-    return {"ok": True, "url": info["url"], "host": info["host"], "kind": info["kind"], "site": info["site"],
-            "needs_permission": info["kind"] == "own",
-            "licensed_sites": sorted(set(ui.LICENSED_SITES.values()))}
+async def check_url(body: UrlRequest):
+    """Validate a YouTube link and report whether the video can be retrieved. No download."""
+    return await run_in_threadpool(inspect_source, body.url, body.lookup)
+
+
+@router.post("/youtube/validate")
+async def validate_youtube(body: ValidateRequest):
+    data = await run_in_threadpool(inspect_source, body.url, body.lookup)
+    yt = data.get("youtube") or {}
+    return {
+        "valid": bool(data.get("valid")),
+        "error": data.get("error"),
+        "video_id": yt.get("video_id"),
+        "canonical_url": yt.get("canonical_url"),
+        "is_short": bool(yt.get("is_short")),
+        "playlist_ignored": bool(yt.get("playlist_ignored")),
+        "metadata": data.get("metadata"),
+        "video": yt.get("video"),
+        "retrievable": bool(data.get("retrievable")),
+        "content_retrieved": False,
+        "message": data.get("message"),
+    }
 
 
 @router.post("/url/import")
 def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
     try:
-        info = ui.classify(body.url)
-    except ui.UrlImportError as e:
+        info = prepare_import(body.url, permission_confirmed=bool(body.permission_confirmed))
+    except (ProviderUnavailable, RetrievalError) as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if info["kind"] == "own" and not body.permission_confirmed:
-        raise HTTPException(status_code=400, detail="Confirm that you own this video or have permission to download it")
-    active = db.query(UrlImport).filter(UrlImport.url == info["url"],
-                                        UrlImport.status.in_(["pending", "downloading", "checking"])).first()
-    if active:
-        raise HTTPException(status_code=409, detail="This link is already being imported")
-    imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
-                    permission_confirmed=bool(body.permission_confirmed), status="pending",
-                    auto_analyze=bool(body.auto_analyze),
-                    length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
-                    message="Waiting in the import queue")
-    db.add(imp)
-    db.commit()
-    db.refresh(imp)
+
+    with _import_lock:
+        active = db.query(UrlImport).filter(UrlImport.url == info["url"], UrlImport.status.in_(ACTIVE)).first()
+        if active:
+            raise HTTPException(status_code=409, detail="This video is already being retrieved")
+        imp = UrlImport(url=info["url"], host=info["host"], kind=info["kind"], site=info["site"],
+                        provider=info["provider"], retrieval_method=info["method"],
+                        permission_confirmed=True, status="pending",
+                        auto_analyze=bool(body.auto_analyze),
+                        length_preset=body.length_preset if body.length_preset in ("short", "medium", "long") else None,
+                        message="Waiting in the import queue")
+        db.add(imp)
+        db.commit()
+        db.refresh(imp)
     import_manager.submit("url_import", imp.id)
     return import_to_dict(imp)
 
@@ -131,7 +127,7 @@ def cancel_url_import(import_id: int, db: Session = Depends(get_db)):
     imp = db.get(UrlImport, import_id)
     if imp is None:
         raise HTTPException(status_code=404, detail="Import not found")
-    if imp.status not in ("pending", "downloading", "checking"):
+    if imp.status not in ACTIVE:
         return import_to_dict(imp)
     import_manager.cancel("url_import", imp.id)
     if imp.status == "pending":

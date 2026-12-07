@@ -88,23 +88,56 @@ export interface ExportFile extends ExportStatus {
   project_id: number | null
 }
 
-export interface YouTubeMetadata {
-  status: "ok" | "private_or_restricted" | "not_found" | "unavailable"
+export interface YouTubeVideoInfo {
+  video_id: string | null
   title: string | null
-  author_name: string | null
-  author_url: string | null
-  message: string | null
+  channel: string | null
+  channel_url: string | null
+  duration: number
+  thumbnail: string | null
+  licence: string
+  reuse_licence: boolean
+  availability: string | null
+  estimated_bytes: number | null
+  max_height: number
+  retrievable: boolean
+  blockers: string[]
 }
 
 export interface YouTubeValidation {
   valid: boolean
-  error?: string
+  error?: string | null
   video_id?: string
   canonical_url?: string
   is_short?: boolean
   playlist_ignored?: boolean
-  metadata?: YouTubeMetadata | null
-  links?: Record<"studio_video" | "studio_content" | "takeout" | "help_studio_download" | "help_takeout", string>
+  metadata?: { title?: string | null; author_name?: string | null; thumbnail_url?: string | null } | null
+  /** Public details read by yt-dlp (no media downloaded). */
+  video?: YouTubeVideoInfo | null
+  /** True when the video can be retrieved (public/unlisted, no DRM/login/live). */
+  retrievable?: boolean
+  /** Always false here: only an import that passed FFprobe means retrieved. */
+  content_retrieved?: boolean
+  message?: string | null
+}
+
+export type ImportStatus = "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
+
+export interface UrlImportJob {
+  import_id: number
+  url: string
+  provider: string | null
+  status: ImportStatus
+  progress: number
+  bytes_done: number
+  bytes_total: number | null
+  file_name: string | null
+  message: string | null
+  project_id: number | null
+  auto_analyze: boolean
+  length_preset: string | null
+  created_at: string
+  completed_at: string | null
 }
 
 export interface AnalysisPreviewVideo {
@@ -357,28 +390,16 @@ export interface BatchExportItem extends ExportStatus {
 
 export interface UrlCheck {
   ok: boolean
-  error?: string
+  valid: boolean
+  error?: string | null
+  message?: string | null
   url?: string
   host?: string
-  kind?: "licensed" | "own"
-  site?: string | null
-  needs_permission?: boolean
-  licensed_sites?: string[]
-}
-
-export interface UrlImportStatus {
-  import_id: number
-  url: string
-  host: string
-  kind: "licensed" | "own"
-  site: string | null
-  status: "pending" | "downloading" | "checking" | "completed" | "failed" | "cancelled"
-  progress: number
-  bytes_done: number
-  bytes_total: number | null
-  file_name: string | null
-  message: string | null
-  project_id: number | null
+  provider?: string
+  provider_name?: string
+  method?: string
+  retrievable?: boolean
+  youtube?: { valid: boolean; video_id?: string; canonical_url?: string; video?: YouTubeVideoInfo }
 }
 
 export interface UploadResult {
@@ -445,11 +466,13 @@ export const api = {
     projectId: number | null,
     onProgress?: (pct: number) => void,
     source?: { url: string; title?: string | null },
+    ownerConfirmed = false,
   ) =>
     new Promise<UploadResult>((resolve, reject) => {
       const form = new FormData()
       if (source?.url) form.append("source_url", source.url)
       if (source?.title) form.append("source_title", source.title)
+      if (source?.url) form.append("owner_confirmed", ownerConfirmed ? "true" : "false")
       if (projectId) form.append("project_id", String(projectId))
       form.append("file", file)
       const xhr = new XMLHttpRequest()
@@ -557,17 +580,20 @@ export const api = {
   videoThumbUrl: (videoId: number) => `/api/media/videos/${videoId}/thumbnail.jpg`,
   clipThumbUrl: (clip: { id: number; start_time: number }) => `/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`,
 
-  /** Checks a direct video link against ClipPilot's rules. Downloads nothing. */
+  /** Validates a YouTube link against ClipPilot's rules. Downloads nothing. */
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
-  /** auto_analyze: start AI analysis as soon as the video is in ("Get clips") */
-  importUrl: (url: string, permission_confirmed: boolean, auto_analyze = false, length_preset: LengthPreset | null = null) =>
-    request<UrlImportStatus>("/api/sources/url/import", json("POST", { url, permission_confirmed, auto_analyze, length_preset })),
-  urlImportStatus: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}`),
-  cancelUrlImport: (id: number) => request<UrlImportStatus>(`/api/sources/url/imports/${id}/cancel`, { method: "POST" }),
 
-  /** Checks a YouTube link and looks up its public title. Never downloads anything. */
+  /** Validates a YouTube link and reads its public details with yt-dlp. Never downloads media. */
   validateYoutube: (url: string, lookup = true) =>
     request<YouTubeValidation>("/api/sources/youtube/validate", json("POST", { url, lookup })),
+
+  /** Queue retrieval of a permitted YouTube video; with autoAnalyze the AI analysis starts once it passes FFprobe. */
+  startYoutubeImport: (url: string, opts: { autoAnalyze: boolean; lengthPreset: LengthPreset | null }) =>
+    request<UrlImportJob>("/api/sources/url/import", json("POST", {
+      url, permission_confirmed: true, auto_analyze: opts.autoAnalyze, length_preset: opts.lengthPreset,
+    })),
+  getUrlImport: (id: number) => request<UrlImportJob>(`/api/sources/url/imports/${id}`),
+  cancelUrlImport: (id: number) => request<UrlImportJob>(`/api/sources/url/imports/${id}/cancel`, json("POST", {})),
 
   history: (limit = 100) => request<HistoryItem[]>(`/api/history?limit=${limit}`),
   storage: () => request<StorageInfo>("/api/storage"),

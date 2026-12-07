@@ -1,4 +1,11 @@
-"""Upload API router for ClipPilot AI.
+"""Owner-file upload API for ClipPilot AI.
+
+ClipPilot is YouTube-only.  Automatic retrieval from YouTube is not
+available because no official API returns the media file.  The authorised
+content path is the owner's own download from YouTube Studio or Google
+Takeout: the user chooses that local file, confirms they have the right to
+use it, and passes the validated YouTube link as ``source_url`` (reference
+only).
 
 The upload is copied to UPLOADS_DIR in 1 MB chunks, so memory use stays
 flat regardless of file size. (Starlette spools the incoming request to
@@ -33,12 +40,18 @@ async def upload_video(
     project_id: int = Form(None),
     source_url: str = Form(None),
     source_title: str = Form(None),
+    owner_confirmed: bool = Form(False),
     db: Session = Depends(get_db),
 ):
-    """Upload a video file (MP4, MOV, MKV, WebM; up to 2 GB).
+    """Upload a local video file (MP4, MOV, MKV, WebM; up to 2 GB).
 
-    Optional `source_url` (a YouTube video link) and `source_title` are saved
-    on the project as reference information only. Nothing is downloaded.
+    This is the owner-authorized YouTube path: the user downloads their own
+    video through YouTube Studio or Google Takeout and chooses it here.
+    ``source_url`` (a YouTube link) and ``source_title`` are saved on the
+    project as reference information only; nothing is downloaded from
+    YouTube.  When a source link is supplied, ``owner_confirmed`` must be
+    true: the user attests that they downloaded the file themselves and may
+    use it.
     """
     source = None
     if source_url:
@@ -46,6 +59,12 @@ async def upload_video(
             source = parse_youtube_url(source_url)
         except YouTubeLinkError as e:
             raise HTTPException(status_code=400, detail=f"Source link: {e}")
+        if not owner_confirmed:
+            raise HTTPException(
+                status_code=400,
+                detail="Confirm that you downloaded this file yourself from YouTube Studio "
+                       "or Google Takeout and have the right to use it.",
+            )
     original_name = os.path.basename(file.filename or "video")
     file_ext = os.path.splitext(original_name)[1].lower()
     if file_ext not in SUPPORTED_VIDEO_EXTENSIONS:

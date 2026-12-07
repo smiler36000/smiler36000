@@ -30,6 +30,7 @@ exports/
 *.swp
 # Stray Vite cache
 .vite/
+*.tsbuildinfo
 
 # Local config (keep the example)
 !.env.example

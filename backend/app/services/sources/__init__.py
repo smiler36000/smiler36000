@@ -1,1 +1,2 @@
-"""Video source helpers (reference metadata only; nothing is downloaded)."""
+"""YouTube source helpers: link parsing (youtube.py), yt-dlp retrieval
+(youtube_download.py) and the import job (url_jobs.py)."""

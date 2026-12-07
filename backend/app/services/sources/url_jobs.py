@@ -1,9 +1,11 @@
-"""URL import job (runs on the separate import worker, one download at a time).
+"""YouTube import job (separate import worker, one download at a time).
 
 pending -> downloading -> checking -> completed | failed | cancelled
 
-On success a new project with the video is created and the user is taken to
-the "Ready to analyse" screen. Analysis never starts by itself.
+On success a project with the video is created.  When "Get Clips" was
+pressed (``auto_analyze``) the analysis job is queued straight away with the
+chosen clip-length preset.  A video only counts as retrieved once the actual
+file exists and FFprobe has read a video stream from it.
 """
 
 import logging
@@ -11,9 +13,9 @@ import os
 import threading
 import uuid
 
-from app.config import MAX_VIDEO_SIZE, UPLOADS_DIR
+from app.config import UPLOADS_DIR
 from app.database import Project, SessionLocal, UrlImport, Video
-from app.services.sources import url_import as ui
+from app.services.sources import youtube_download as yd
 from app.utils.job_manager import utcnow
 
 logger = logging.getLogger(__name__)
@@ -24,8 +26,9 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
     from app.services.video.service import FFmpegError, probe_video
 
     db = SessionLocal()
-    part = None
-    conn = None
+    work_dir = None
+    final_path = None
+    committed = False
     try:
         imp = db.get(UrlImport, import_id)
         if imp is None:
@@ -34,51 +37,61 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             imp.status, imp.message, imp.completed_at = "cancelled", "Cancelled by user", utcnow()
             db.commit()
             return
-        imp.status, imp.message = "downloading", "Connecting"
+        imp.status, imp.message = "downloading", "Contacting YouTube"
         db.commit()
 
-        resp, conn, final_url, info = ui.open_video(imp.url, allow_own=imp.permission_confirmed)
-        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-        size, _ctype = ui.check_headers(resp, MAX_VIDEO_SIZE, str(UPLOADS_DIR))
-        imp.bytes_total = size
-        imp.file_name = ui._filename_from(resp.headers, final_url)
-        imp.message = "Downloading"
-        db.commit()
+        last = {"pct": -1}
 
         def on_progress(done, total):
-            imp.bytes_done = done
-            imp.progress = int(done * 100 / total) if total else 0
+            pct = int(done * 100 / total) if total else 0
+            if pct == last["pct"] and imp.bytes_done and done - imp.bytes_done < 4 * 1024 ** 2:
+                return   # don't hammer SQLite on every chunk
+            last["pct"] = pct
+            imp.bytes_done, imp.bytes_total, imp.progress = done, total, min(pct, 99)
+            imp.message = "Downloading from YouTube"
             db.commit()
 
-        name = uuid.uuid4().hex
-        part = str(UPLOADS_DIR / f"{name}.part.download")   # matches the startup clean-up pattern
-        got, ext = ui.download(resp, part, MAX_VIDEO_SIZE, size, on_progress, cancel.is_set)
-        conn.close()
-        conn = None
+        result = yd.download(imp.url, on_progress, cancel.is_set)
+        work_dir = result["work_dir"]
+        meta = result["info"]
+        got = result["bytes"]
 
-        imp.status, imp.bytes_done, imp.progress, imp.message = "checking", got, 100, "Checking the video"
+        imp.status, imp.bytes_done, imp.progress, imp.message = "checking", got, 100, "Checking the video with FFprobe"
+        imp.file_name = ((meta.get("title") or "YouTube video")[:190])
         db.commit()
+        if cancel.is_set():
+            raise yd.RetrievalCancelled()
         try:
-            probe = probe_video(part)
+            probe = probe_video(result["path"])
         except FFmpegError as e:
-            raise ui.UrlImportError(f"The downloaded file isn't a readable video: {e}")
+            raise yd.YouTubeRetrievalError(f"The downloaded file isn't a readable video: {e}")
         if not probe.get("width"):
-            raise ui.UrlImportError("The downloaded file has no video stream")
+            raise yd.YouTubeRetrievalError("The downloaded file has no video stream.")
+        if not probe.get("has_audio"):
+            raise yd.YouTubeRetrievalError("The downloaded video has no audio track, so there's nothing to transcribe.")
+        if cancel.is_set():
+            raise yd.RetrievalCancelled()
 
-        final = str(UPLOADS_DIR / f"{name}{ext}")
-        os.replace(part, final)
-        part = None
+        ext = os.path.splitext(result["path"])[1].lower() or ".mp4"
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        final = str(UPLOADS_DIR / f"{uuid.uuid4().hex}{ext}")
+        os.replace(result["path"], final)      # same drive: a move, not a copy
+        final_path = final
+        yd.cleanup(work_dir)
+        work_dir = None
 
-        title = os.path.splitext(imp.file_name or "video")[0].replace("_", " ").strip() or "Imported video"
+        title = (meta.get("title") or "YouTube video").strip()
         project = Project(name=unique_project_name(db, title[:100]), status="uploaded", storage_path="")
-        project.source_type = "url"
+        project.source_type = "youtube"
         project.source_url = imp.url[:500]
-        project.source_title = (f"{info['site']}: " if info.get("site") else "") + (imp.file_name or "")[:250]
+        project.source_video_id = meta.get("video_id")
+        channel = meta.get("channel")
+        project.source_title = (title + (f" — {channel}" if channel else ""))[:250]
         db.add(project)
         db.flush()
         db.add(Video(
             project_id=project.id,
-            filename=(imp.file_name or f"video{ext}")[:255],
+            filename=f"{title[:200]}{ext}",
             original_path=imp.url[:500],
             storage_path=final,
             duration=probe.get("duration") or 0.0,
@@ -88,12 +101,12 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         project.video_count = 1
         project.total_duration = probe.get("duration") or 0.0
         imp.project_id = project.id
+
+        queued_job = None
         if imp.auto_analyze:
-            # "Get Clips" was pressed: queue the analysis right away
             from app.database import ProcessingJob
             from app.services.pipeline import process_options
             from app.settings_store import LENGTH_PRESETS
-            from app.utils.job_manager import job_manager
 
             job = ProcessingJob(project_id=project.id, job_type="analysis", status="pending", progress=0,
                                 message="Waiting in queue")
@@ -104,32 +117,39 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
                 preset = LENGTH_PRESETS[imp.length_preset]
                 process_options[job.id] = {"durations": {k: v for k, v in preset.items() if k != "label"}}
             queued_job = job.id
-        else:
-            queued_job = None
         imp.status, imp.completed_at = "completed", utcnow()
-        imp.message = f"Imported {got / 1024 ** 2:.1f} MB" + (f" from {info['site']}" if info.get("site") else "")
+        imp.message = f"Retrieved {got / 1024 ** 2:.1f} MB from YouTube ({probe.get('width')}×{probe.get('height')})"
         db.commit()
+        committed = True
         if queued_job:
             from app.utils.job_manager import job_manager
             job_manager.submit("process", queued_job)
-        logger.info(f"URL import {import_id}: {got} bytes from {info.get('final_host')} -> project {project.id}")
-    except ui.ImportCancelled:
+        logger.info(f"YouTube import {import_id}: {got} bytes -> project {project.id}")
+    except yd.RetrievalCancelled:
         db.rollback()
         _finish(db, import_id, "cancelled", "Cancelled by user")
-    except ui.UrlImportError as e:
+    except yd.YouTubeRetrievalError as e:
         db.rollback()
-        logger.warning(f"URL import {import_id} refused/failed: {e}")
+        if cancel.is_set():
+            _finish(db, import_id, "cancelled", "Cancelled by user")
+            return
+        logger.warning(f"YouTube import {import_id} failed: {e}")
         _finish(db, import_id, "failed", str(e))
     except Exception as e:
         db.rollback()
-        logger.exception(f"URL import {import_id} failed")
+        if cancel.is_set():
+            _finish(db, import_id, "cancelled", "Cancelled by user")
+            return
+        logger.exception(f"YouTube import {import_id} failed")
         _finish(db, import_id, "failed", f"Import failed: {str(e)[:300]}")
     finally:
-        if conn is not None:
-            conn.close()
-        if part and os.path.exists(part):
+        if work_dir:
+            yd.cleanup(work_dir)
+        # A cancel/crash after the probe but before the project was committed
+        # must not leave an orphaned video in the uploads folder.
+        if final_path and not committed and os.path.exists(final_path):
             try:
-                os.remove(part)
+                os.remove(final_path)
             except OSError:
                 pass
         db.close()

@@ -63,15 +63,18 @@ npx vite --host
 
 ### Step 3: Start Using the Application
 
-1. Open browser at `http://localhost:5173`
+1. Open browser at `http://localhost:5173` (or `http://127.0.0.1:8000` when the app is built)
 2. The Dashboard page will load
-3. Click "Upload Video" to select a long-form video
-4. Supported formats: MP4, MOV, MKV, WebM
-5. After upload, click "AI Analysis" to transcribe and detect clips
-6. Review recommended clips with scores
-7. Edit clip boundaries and captions in the Clip Editor
-8. Select aspect ratio (9:16 vertical, 16:9 landscape, 1:1 square)
-9. Export as MP4 file
+3. Paste a **single YouTube video link** (`watch?v=`, `youtu.be`, `/shorts/` or `/embed/`)
+4. ClipPilot validates the link and reads public metadata. YouTube does **not** provide the video file to third-party apps, so automatic retrieval is not available.
+5. For your own video: download it in **YouTube Studio** (Options → Download) or **Google Takeout**, then choose that file on the main screen and confirm you have the right to use it.
+6. Press **Get clips** to run the local pipeline: FFprobe → Whisper → clip detection
+7. Review recommended clips with scores in the Clip Finder
+8. Edit clip boundaries, captions and titles in the Clip Editor
+9. Select aspect ratio (9:16 vertical, 16:9 landscape, 1:1 square)
+10. Export as an MP4 file
+
+Other sites (Google Drive, Dropbox, Vimeo, Instagram, Facebook, X/Twitter, Dailymotion, Internet Archive, Wikimedia, Pexels, Pixabay, NASA, direct files) are rejected with a clear message.
 
 ## Phase-Based Implementation
 

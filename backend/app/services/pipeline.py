@@ -367,6 +367,13 @@ def clean_leftover_files() -> list:
         str(CLIPPILOT_STORAGE / "brand" / "files" / "*.part*"),
     ]
     removed = []
+    # Interrupted YouTube downloads leave a private yt-dlp work folder
+    import shutil
+    for path in glob.glob(str(TEMP_DIR / "ytdl_*")):
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+            if not os.path.exists(path):
+                removed.append(path)
     for pattern in patterns:
         for path in glob.glob(pattern):
             try:

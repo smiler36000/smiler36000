@@ -42,6 +42,63 @@ The end-to-end test needs the backend running and a video with speech:
 - Video encoding uses the best H.264 encoder that works on this PC (`h264_qsv` here). The bundled FFmpeg is an LGPL build without libx264.
 - API docs are at http://127.0.0.1:8000/docs. The older sections below describe the original setup and are partly out of date.
 
+## 🔗 YouTube → clips (paste → clips)
+
+ClipPilot is **YouTube-only**. The main screen has one input: paste a single YouTube video link and press **Get clips**. The length presets (Auto, 15–30 s, 30–60 s, 60–90 s) are on the same screen.
+
+Accepted links:
+
+- `https://www.youtube.com/watch?v=…`
+- `https://youtu.be/…`
+- `https://www.youtube.com/shorts/…`
+- `https://www.youtube.com/embed/…`
+
+Every other URL — Google Drive, Dropbox, Vimeo, Instagram, Facebook, X/Twitter, Dailymotion, Internet Archive, Wikimedia Commons, NASA, Pexels, Pixabay, direct video files, and so on — is rejected with a clear message.
+
+### What works, and the honest limitation
+
+YouTube's official APIs (Data API v3 / oEmbed) return **metadata only**: title, channel and thumbnail URL. No official public API returns the video or audio stream. YouTube's terms also do not allow third-party downloading except through YouTube's own features.
+
+ClipPilot therefore:
+
+- validates the link and shows public metadata through the official oEmbed endpoint;
+- reports `retrievable: false`, distinguishes `metadata_retrieved` from `content_retrieved`, and never claims the video was fetched;
+- **never** treats metadata or a thumbnail as the video file, and uses no downloader, `yt-dlp`, cookies, login, signature extraction or DRM bypass.
+
+The authorised content path is the **owner's own download**:
+
+1. In YouTube Studio (Options → Download) or Google Takeout, download your own upload.
+2. Choose that file on the main screen and confirm you have the right to use it.
+3. ClipPilot validates it with FFprobe, extracts audio, transcribes it with local Whisper, detects moments, creates titles from the real transcript, and opens the clips in the Clip Finder/editor for preview, editing and export.
+
+If you do not own the video, ask the creator for the original file with permission.
+
+### API
+
+- `POST /api/sources/youtube/validate` — link validation, public metadata and official owner links (no media).
+- `POST /api/sources/url/check` — the same honest status; non-YouTube links are rejected.
+- `POST /api/sources/url/import` — deliberately refuses automatic retrieval (HTTP 400) with an explanation.
+- `POST /api/upload` — owner-file path: local file + validated YouTube `source_url` + `owner_confirmed=true`.
+
+### Retrieval module
+
+`backend/app/services/retrieval/` contains the YouTube-only provider. `backend/app/services/sources/youtube.py` validates links, performs the official oEmbed lookup with bounded retries for transient failures/rate limits, and builds the official Studio/Takeout links. The backend contains no media downloader.
+
+### Tests
+
+```powershell
+# Unit tests
+cd backend
+.\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+
+# YouTube-only end-to-end test (backend must be running)
+.\venv\Scripts\python.exe tests\e2e_url_retrieval.py
+```
+
+The end-to-end test accepts the four YouTube URL forms, rejects non-YouTube links, verifies metadata-only status, verifies that automatic import is refused, and (when `ClipPilotData/test_media/talk_h264.mp4` exists or `--video` is given) processes an owner-supplied local file through FFprobe → Whisper → clip detection → edit → export. It never claims that YouTube content was retrieved.
+
+See `URL_RETRIEVAL_REPORT.md` for the test report and the remaining limitation.
+
 ## ⚠️ Important: Paid APIs Not Required
 
 ClipPilot AI runs entirely locally. No API keys, no cloud subscriptions, no external AI services required.
