@@ -121,7 +121,7 @@ video_info = v.get("video") or {}
 full_est = video_info.get("estimated_bytes") or 0
 check(code == 200 and v.get("retrievable"), "video retrievable",
       {k: video_info.get(k) for k in ("title", "duration", "licence")})
-print(f"      full {video_info.get('max_height')}p download would be ≈ {full_est / MB:.0f} MB")
+print(f"      full {video_info.get('max_height')}p download would be about {full_est / MB:.0f} MB")
 
 # ------------------------------------------------------------ Get Clips
 t0 = time.time()
