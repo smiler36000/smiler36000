@@ -154,7 +154,9 @@ async def frame_at(clip_id: int, t: float, db: Session = Depends(get_db)):
 
 
 @router.get("/clips/{clip_id}/frames/{name}")
-def frame_file(clip_id: int, name: str):
+def frame_file(clip_id: int, name: str, db: Session = Depends(get_db)):
+    if db.get(Clip, clip_id) is None:          # 404 unless it's the user's clip
+        raise HTTPException(status_code=404, detail="Unknown frame")
     try:
         p = th.frame_path(clip_id, name)
     except th.ThumbnailError:
@@ -317,6 +319,8 @@ def create_package(clip_id: int, body: PackageRequest, db: Session = Depends(get
 
 @router.get("/clips/{clip_id}/packages")
 def list_packages(clip_id: int, db: Session = Depends(get_db)):
+    if db.get(Clip, clip_id) is None:
+        raise HTTPException(status_code=404, detail="Clip not found")
     rows = (db.query(YouTubePackage).filter(YouTubePackage.clip_id == clip_id)
             .order_by(YouTubePackage.id.desc()).limit(20).all())
     return {"packages": [_pkg_dict(p) for p in rows]}

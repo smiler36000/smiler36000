@@ -63,6 +63,12 @@ export const Settings = () => {
   return (
     <div className="pb-8 max-w-4xl">
       <PageHeader title="Settings" subtitle="Defaults for analysis, captions and exports. Saved to settings.json in ClipPilotData on D:." />
+      {s?.read_only && (
+        <div className="mb-6 p-4 rounded-xl border border-sky-400/25 bg-sky-500/10 text-sm text-sky-200">
+          These settings apply to everyone on this server, so only an administrator can change them.
+          You can still choose formats, captions and branding for each export.
+        </div>
+      )}
       <nav className="flex gap-2 overflow-x-auto pb-2 mb-6 sticky top-0 z-10 bg-slate-950/90 backdrop-blur py-2">
           <a href="#ai" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">AI Transcription</a>
           <a href="#detection" className="px-3 h-8 inline-flex items-center rounded-full text-xs font-medium border border-white/[0.1] text-slate-300 hover:text-white hover:border-white/25 whitespace-nowrap">Clip Detection</a>

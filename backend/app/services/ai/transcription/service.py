@@ -164,13 +164,13 @@ class TranscriptionService:
                     f"the model to {WHISPER_MODELS_DIR}"
                 )
                 TranscriptionService._model = None  # free the old one first
-                TranscriptionService._model = WhisperModel(
-                    self.model_size,
-                    device=WHISPER_DEVICE,
-                    compute_type=WHISPER_COMPUTE_TYPE,
-                    cpu_threads=WHISPER_CPU_THREADS,
-                    download_root=str(WHISPER_MODELS_DIR),
-                )
+                opts = dict(device=WHISPER_DEVICE, compute_type=WHISPER_COMPUTE_TYPE,
+                            cpu_threads=WHISPER_CPU_THREADS, download_root=str(WHISPER_MODELS_DIR))
+                try:  # use the copy on D: without contacting the internet
+                    TranscriptionService._model = WhisperModel(self.model_size, local_files_only=True, **opts)
+                except Exception:  # not downloaded yet: one-off free download from Hugging Face
+                    logger.info(f"Whisper '{self.model_size}' is not on disk yet; downloading it once")
+                    TranscriptionService._model = WhisperModel(self.model_size, **opts)
                 TranscriptionService._model_key = key
             return TranscriptionService._model
 

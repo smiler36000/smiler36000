@@ -1,9 +1,11 @@
 """Settings API router (GET/PUT /api/settings)."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
-from app.config import CLIPPILOT_STORAGE, UPLOADS_DIR, EXPORTS_DIR, TEMP_DIR, MODELS_DIR, FFMPEG_EXE
+from app.api.auth import current_user, require_admin
+from app.config import AUTH_ENABLED, CLIPPILOT_STORAGE, UPLOADS_DIR, EXPORTS_DIR, TEMP_DIR, MODELS_DIR, FFMPEG_EXE
+from app.services.accounts import CurrentUser
 from app.settings_store import Settings, load_settings, save_settings
 
 router = APIRouter(tags=["settings"])
@@ -35,13 +37,19 @@ def _with_info(s: Settings) -> dict:
 
 
 @router.get("")
-def get_settings():
-    return _with_info(load_settings())
+def get_settings(user: CurrentUser = Depends(current_user)):
+    out = _with_info(load_settings())
+    if AUTH_ENABLED and not user.is_admin:     # server paths are for the administrator only
+        out["info"] = {"video_encoder": out["info"]["video_encoder"]}
+        out["read_only"] = True
+    return out
 
 
 @router.put("")
-def update_settings(changes: dict):
-    """Partial update: send only the fields you want to change."""
+def update_settings(changes: dict, _admin: CurrentUser = Depends(require_admin)):
+    """These settings apply to the whole server, so only an administrator
+    can change them (in desktop mode you are the administrator)."""
+    # Partial update: send only the fields you want to change.
     current = load_settings().model_dump()
     current.update({k: v for k, v in changes.items() if k in Settings.model_fields})
     try:

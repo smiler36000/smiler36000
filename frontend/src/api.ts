@@ -347,6 +347,7 @@ export interface Settings {
   caption_styles?: Record<CaptionStyle, string>
   caption_fonts?: string[]
   info?: Record<string, string>
+  read_only?: boolean      // server mode, not an administrator
 }
 
 export type Resolution = "1080" | "720"
@@ -425,6 +426,18 @@ export interface UploadResult {
   source_url: string | null
 }
 
+// ---------------------------------------------------------------- accounts
+export interface AuthUser { id: number; username: string; role: "admin" | "user" }
+export interface AuthStatus { auth_enabled: boolean; user: AuthUser | null; min_password: number }
+export interface AccountRow {
+  id: number; username: string; role: "admin" | "user"; disabled: boolean; has_password: boolean
+  active_sessions: number; created_at: string | null; last_login_at: string | null
+}
+export interface InviteRow {
+  id: number; hint: string; note: string | null; status: "open" | "used" | "revoked" | "expired"
+  created_at: string | null; expires_at: string | null; used_by: string | null; used_at: string | null
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -448,6 +461,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     /* non-JSON body */
   }
   if (!res.ok) {
+    // Server mode: the session ended (signed out elsewhere, expired, disabled)
+    if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("clippilot:signed-out"))
     const detail = data?.detail
     const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d: any) => d.msg).join("; ") : `Request failed (${res.status})`
     throw new ApiError(res.status, res.status === 502 || res.status === 504 ? "Cannot reach the ClipPilot backend. Is it running on port 8000?" : msg)
@@ -770,6 +785,21 @@ export const errorMessage = (err: unknown) => (err instanceof Error ? err.messag
 
 export const api = {
   health: () => request<{ status: string }>("/api/health"),
+  authStatus: () => request<AuthStatus>("/api/auth/status"),
+  login: (username: string, password: string) =>
+    request<{ user: AuthUser }>("/api/auth/login", json("POST", { username, password })),
+  register: (invite_code: string, username: string, password: string) =>
+    request<{ user: AuthUser }>("/api/auth/register", json("POST", { invite_code, username, password })),
+  logout: () => request<{ signed_out: boolean }>("/api/auth/logout", { method: "POST" }),
+  changePassword: (current_password: string, new_password: string) =>
+    request<{ changed: boolean }>("/api/auth/password", json("POST", { current_password, new_password })),
+  listUsers: () => request<AccountRow[]>("/api/auth/users"),
+  setUserDisabled: (id: number, disabled: boolean) =>
+    request<AccountRow>(`/api/auth/users/${id}`, json("PATCH", { disabled })),
+  listInvites: () => request<InviteRow[]>("/api/auth/invites"),
+  createInvite: (note: string, days: number) =>
+    request<{ code: string; invite: InviteRow }>("/api/auth/invites", json("POST", { note, days })),
+  revokeInvite: (id: number) => request<{ revoked: boolean }>(`/api/auth/invites/${id}`, { method: "DELETE" }),
 
   listProjects: () => request<Project[]>("/api/projects"),
   getProject: (id: number) => request<Project>(`/api/projects/${id}`),

@@ -730,6 +730,12 @@ def export_clip(
         kit = brand_store.get_kit(brand_kit_id)
         if brand_kit_id and kit is None:
             raise ValueError("The selected brand kit no longer exists")
+        if kit is not None:
+            from app.database import Project
+            owner = db.query(Project.owner_id).filter(Project.id == clip.project_id).scalar()
+            if owner is not None and brand_store.kit_owner(kit) != owner:
+                logger.info(f"Clip {clip_id}: brand kit {brand_kit_id} belongs to another account; rendering without it")
+                kit = None
         fps_out = output_fps(fps, probe_video(src.path).get("fps"))
 
         ass_text = None

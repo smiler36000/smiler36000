@@ -21,11 +21,16 @@ router = APIRouter(tags=["projects"])
 ACTIVE_JOB_STATES = ["pending", "transcribing", "analysing"]
 
 
-def unique_project_name(db: Session, base: str) -> str:
-    """Return `base`, or `base (2)`, `base (3)`... if the name is taken."""
+def unique_project_name(db: Session, base: str, owner_id: Optional[int] = None) -> str:
+    """Return `base`, or `base (2)`, `base (3)`... if the owner already has
+    a project with that name (names are unique per account). A request's
+    session is already limited to its user; background jobs pass owner_id."""
     base = (base or "Untitled Project").strip()[:200] or "Untitled Project"
     name, n = base, 2
-    while db.query(Project.id).filter(Project.name == name).first():
+    q = db.query(Project.id)
+    if owner_id is not None:
+        q = q.filter(Project.owner_id == owner_id)
+    while q.filter(Project.name == name).first():
         name = f"{base} ({n})"
         n += 1
     return name

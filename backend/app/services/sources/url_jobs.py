@@ -87,7 +87,8 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         work_dir = None
 
         title = (meta.get("title") or "YouTube video").strip()
-        project = Project(name=unique_project_name(db, title[:100]), status="uploaded", storage_path="")
+        project = Project(name=unique_project_name(db, title[:100], imp.owner_id), status="uploaded",
+                          storage_path="", owner_id=imp.owner_id)
         project.source_type = "youtube"
         project.source_url = imp.url[:500]
         project.source_video_id = meta.get("video_id")

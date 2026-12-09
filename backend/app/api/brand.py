@@ -14,11 +14,13 @@ import logging
 import os
 from typing import Literal
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
+from app.api.auth import current_user
 from app.services import brand as store
+from app.services.accounts import CurrentUser
 from app.settings_store import load_settings, save_settings
 
 logger = logging.getLogger(__name__)
@@ -30,22 +32,34 @@ def _not_found():
     return HTTPException(status_code=404, detail="Brand kit not found")
 
 
+def _own(kit_id: str, user: CurrentUser) -> None:
+    """Someone else's kit behaves exactly like a missing one."""
+    if store.get_kit(kit_id, user.id) is None:
+        raise _not_found()
+
+
+def _default_kit(user: CurrentUser):
+    kid = load_settings().brand_kit_id
+    return kid if store.get_kit(kid, user.id) else None
+
+
 @router.get("")
-def list_kits():
-    return {"kits": store.list_kits(), "default_kit_id": load_settings().brand_kit_id,
+def list_kits(user: CurrentUser = Depends(current_user)):
+    return {"kits": store.list_kits(user.id), "default_kit_id": _default_kit(user),
             "max_bumper_seconds": store.MAX_BUMPER_SECONDS}
 
 
 @router.post("")
-def create_kit(body: dict):
+def create_kit(body: dict, user: CurrentUser = Depends(current_user)):
     try:
-        return store.create_kit(str(body.get("name") or "My brand"))
+        return store.create_kit(str(body.get("name") or "My brand"), user.id)
     except store.BrandError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 @router.put("/{kit_id}")
-def update_kit(kit_id: str, body: dict):
+def update_kit(kit_id: str, body: dict, user: CurrentUser = Depends(current_user)):
+    _own(kit_id, user)
     try:
         return store.update_kit(kit_id, body)
     except KeyError:
@@ -55,7 +69,8 @@ def update_kit(kit_id: str, body: dict):
 
 
 @router.delete("/{kit_id}")
-def delete_kit(kit_id: str):
+def delete_kit(kit_id: str, user: CurrentUser = Depends(current_user)):
+    _own(kit_id, user)
     try:
         store.delete_kit(kit_id)
     except KeyError:
@@ -67,7 +82,8 @@ def delete_kit(kit_id: str):
 
 
 @router.post("/{kit_id}/logo")
-async def upload_logo(kit_id: str, file: UploadFile = File(...)):
+async def upload_logo(kit_id: str, file: UploadFile = File(...), user: CurrentUser = Depends(current_user)):
+    _own(kit_id, user)
     data = await file.read(store.LOGO_MAX_BYTES + 1)
     await file.close()
     try:
@@ -79,9 +95,9 @@ async def upload_logo(kit_id: str, file: UploadFile = File(...)):
 
 
 @router.post("/{kit_id}/{slot}")
-async def upload_bumper(kit_id: str, slot: Literal["intro", "outro"], file: UploadFile = File(...)):
-    if store.get_kit(kit_id) is None:
-        raise _not_found()
+async def upload_bumper(kit_id: str, slot: Literal["intro", "outro"], file: UploadFile = File(...),
+                        user: CurrentUser = Depends(current_user)):
+    _own(kit_id, user)
     ext = os.path.splitext(os.path.basename(file.filename or ""))[1].lower()
     if ext not in store.BUMPER_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Use an MP4, MOV, MKV or WebM video")
@@ -108,7 +124,8 @@ async def upload_bumper(kit_id: str, slot: Literal["intro", "outro"], file: Uplo
 
 
 @router.delete("/{kit_id}/{slot}")
-def remove_item(kit_id: str, slot: Literal["logo", "intro", "outro"]):
+def remove_item(kit_id: str, slot: Literal["logo", "intro", "outro"], user: CurrentUser = Depends(current_user)):
+    _own(kit_id, user)
     try:
         return store.remove_slot(kit_id, slot)
     except KeyError:
@@ -116,8 +133,8 @@ def remove_item(kit_id: str, slot: Literal["logo", "intro", "outro"]):
 
 
 @router.get("/{kit_id}/logo.png")
-def get_logo(kit_id: str):
-    kit = store.get_kit(kit_id)
+def get_logo(kit_id: str, user: CurrentUser = Depends(current_user)):
+    kit = store.get_kit(kit_id, user.id)
     path = store.file_path(kit.get("logo")) if kit else None
     if not path:
         raise HTTPException(status_code=404, detail="No logo")
