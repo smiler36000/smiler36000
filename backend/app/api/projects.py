@@ -206,6 +206,11 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
                 raise HTTPException(status_code=409, detail="An export for this project is still running")
             files_to_remove.append(e.export_path)
             db.delete(e)
+    from app.services.cleanup import package_running, remove_clip_links, remove_project_sessions
+    if package_running(db, clip_ids):
+        raise HTTPException(status_code=409, detail="A YouTube package is still being prepared; wait for it or cancel it first.")
+    remove_clip_links(db, clip_ids)       # undo snapshots + package records (folders on disk are kept)
+    remove_project_sessions(db, project_id)
     db.flush()  # exports before clips
     for c in clips:
         files_to_remove += [c.export_path, c.thumbnail_path, c.subtitle_path]

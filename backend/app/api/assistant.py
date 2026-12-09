@@ -293,7 +293,7 @@ def remove_music(sid: int, db: Session = Depends(get_db)):
 
 
 @router.get("/clips/{clip_id}/thumbnail.jpg")
-def clip_thumbnail(clip_id: int, db: Session = Depends(get_db)):
+def clip_thumbnail(clip_id: int, download: bool = False, db: Session = Depends(get_db)):
     """The clip's current thumbnail design as a 1280x720 JPEG.  Designs saved
     in Creator Studio are rendered once into the clip's studio folder."""
     clip = db.get(Clip, clip_id)
@@ -308,7 +308,8 @@ def clip_thumbnail(clip_id: int, db: Session = Depends(get_db)):
                 render_and_save(clip, clip.thumbnail_spec)
             except Exception as e:
                 raise HTTPException(status_code=500, detail=f"Couldn't render the thumbnail: {str(e)[:200]}")
-    return FileResponse(path, media_type="image/jpeg")
+    return FileResponse(path, media_type="image/jpeg",
+                        filename=f"thumbnail_clip_{clip_id}.jpg" if download else None)
 
 
 @router.get("/capabilities")

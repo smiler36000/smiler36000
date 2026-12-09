@@ -719,6 +719,53 @@ export interface AssistantCapabilities {
   not_available: string[]
 }
 
+// ---------------------------------------------------------------- Export gallery
+
+export type GalleryStatus = "all" | "completed" | "processing" | "failed" | "ready"
+
+export interface GalleryClip {
+  id: number
+  project_id: number
+  status: Exclude<GalleryStatus, "all">
+  review_status: string
+  start: number
+  end: number
+  duration: number
+  score: number
+  created_at: string | null
+  title: string
+  description: string
+  hashtags: string[]
+  hashtag_source: "creator_studio" | "clip_metadata" | null
+  youtube_title: string | null
+  thumbnail_url: string | null
+  frame_url: string
+  files: { export_id: number; file_name: string; file_exists: boolean; size: number | null; url: string | null; created_at: string | null }[]
+  latest_export: { export_id: number; status: string; progress: number; message: string | null } | null
+  package: { id: number; zip_url: string } | null
+  package_active: boolean
+}
+
+export interface GalleryProject {
+  id: number
+  name: string
+  title: string
+  status: string
+  source_url: string | null
+  created_at: string | null
+  video_thumbnail_url: string | null
+  analysis: { status: string; progress: number; message: string | null } | null
+  clip_total: number
+  clips: GalleryClip[]
+}
+
+export interface GalleryResponse {
+  total_projects: number
+  all_projects: number
+  counts: Record<GalleryStatus, number>
+  projects: GalleryProject[]
+}
+
 export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export const api = {
@@ -939,6 +986,30 @@ export const api = {
   },
   assistantRemoveMusic: (id: number) => request<{ ok: boolean }>(`/api/assistant/sessions/${id}/music`, { method: "DELETE" }),
   retryExport: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/retry`, { method: "POST" }),
+
+  // ---- Export gallery
+  gallery: (p: { q?: string; status?: GalleryStatus; sort?: "newest" | "oldest" } = {}) => {
+    const q = new URLSearchParams()
+    if (p.q) q.set("q", p.q)
+    if (p.status) q.set("status", p.status)
+    if (p.sort) q.set("sort", p.sort)
+    return request<GalleryResponse>(`/api/gallery${q.toString() ? "?" + q : ""}`)
+  },
+  gallerySaveHashtags: (clipId: number, hashtags: string[]) =>
+    request<{ clip_id: number; hashtags: string[] }>(`/api/gallery/clips/${clipId}/hashtags`, json("PUT", { hashtags })),
+  galleryExport: (clipIds: number[]) =>
+    request<{ queued: BatchExportItem[]; skipped: { clip_id: number; reason: string }[] }>("/api/gallery/export", json("POST", { clip_ids: clipIds })),
+  galleryThumbnails: (clipIds: number[], style = "bold") =>
+    request<{ task_id: number; status: string }>("/api/gallery/thumbnails", json("POST", { clip_ids: clipIds, style })),
+  galleryTask: (id: number) => request<{ task_id: number; status: string; progress: number; message: string | null; result: any }>(`/api/gallery/tasks/${id}`),
+  galleryZipUrl: (p: { clipIds?: number[]; projectId?: number; completed?: boolean; videosOnly?: boolean }) => {
+    const q = new URLSearchParams()
+    if (p.clipIds) q.set("clip_ids", p.clipIds.join(","))
+    if (p.projectId != null) q.set("project_id", String(p.projectId))
+    if (p.completed) q.set("completed", "true")
+    if (p.videosOnly) q.set("videos_only", "true")
+    return `/api/gallery/zip?${q}`
+  },
 }
 
 /** Poll `fn` every `ms` until `done` returns true. Returns a stop function. */
