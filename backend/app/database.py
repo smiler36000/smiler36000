@@ -16,7 +16,9 @@ from sqlalchemy import (
     create_engine,
     event,
 )
-from sqlalchemy.orm import declarative_base, sessionmaker, Session
+from sqlalchemy import select
+from sqlalchemy.orm import declarative_base, sessionmaker, Session, with_loader_criteria
+from starlette.requests import Request
 
 from app.config import DATABASE_PATH, ensure_directories
 
@@ -35,7 +37,9 @@ class Project(Base):
     __tablename__ = "projects"
     
     id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(255), nullable=False, unique=True)
+    # Unique per owner (see _rebuild_projects_table); was unique globally before accounts
+    name = Column(String(255), nullable=False)
+    owner_id = Column(Integer, nullable=True, index=True)   # users.id
     description = Column(Text, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
@@ -218,6 +222,7 @@ class AssistantSession(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, nullable=True)          # None until a video is chosen / imported
+    owner_id = Column(Integer, nullable=True, index=True)
     state = Column(JSON, nullable=True)                  # active clip, last targets, pending confirmation, music
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
@@ -255,6 +260,7 @@ class AssistantTask(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     session_id = Column(Integer, nullable=True, index=True)
+    owner_id = Column(Integer, nullable=True, index=True)
     kind = Column(String(40), nullable=False)
     params = Column(JSON, nullable=True)
     status = Column(String(30), default="pending", nullable=False)
@@ -271,6 +277,7 @@ class UrlImport(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     url = Column(String(2048), nullable=False)
+    owner_id = Column(Integer, nullable=True, index=True)
     host = Column(String(255), nullable=False)
     kind = Column(String(20), nullable=False)            # licensed | own
     site = Column(String(100), nullable=True)            # e.g. "Wikimedia Commons"
@@ -292,6 +299,51 @@ class UrlImport(Base):
     analysis_options = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+# ---------------------------------------------------------------- accounts
+
+class User(Base):
+    """A ClipPilot account. In desktop mode (CLIPPILOT_AUTH=off) everything
+    belongs to the built-in admin account "owner"."""
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(32), nullable=False, unique=True)
+    password_hash = Column(String(300), nullable=True)   # None: can't sign in (desktop owner before a password is set)
+    role = Column(String(10), nullable=False, default="user")   # admin | user
+    disabled = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    last_login_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AuthSession(Base):
+    """A signed-in browser. Only a SHA-256 of the token is stored."""
+    __tablename__ = "auth_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    last_seen_at = Column(DateTime(timezone=True), nullable=True)
+    user_agent = Column(String(200), nullable=True)
+
+
+class Invite(Base):
+    """Single-use sign-up code made by an admin. Only a SHA-256 is stored."""
+    __tablename__ = "invites"
+
+    id = Column(Integer, primary_key=True, index=True)
+    code_hash = Column(String(64), nullable=False, unique=True)
+    hint = Column(String(8), nullable=False)               # first characters, to recognise it in the list
+    note = Column(String(200), nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    used_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+    revoked = Column(Boolean, nullable=False, default=False)
 
 
 engine = create_engine(
@@ -316,26 +368,198 @@ def _sqlite_pragmas(dbapi_connection, _record):
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def get_db() -> Iterator[Session]:
-    """FastAPI dependency: one database session per request."""
+def get_db(request: Request) -> Iterator[Session]:
+    """FastAPI dependency: one database session per request, limited to the
+    signed-in user's data (see _owner_filter). Background jobs use
+    SessionLocal() directly and see everything."""
     db = SessionLocal()
+    user = getattr(request.state, "user", None)
+    if user is not None:
+        db.info["user_id"] = user.id
     try:
         yield db
     finally:
         db.close()
 
 
+def user_session(user_id: int) -> Session:
+    """A session limited to one user's data (tests, CLI)."""
+    db = SessionLocal()
+    db.info["user_id"] = user_id
+    return db
+
+
+# ---------------------------------------------------------------- data isolation
+#
+# Every ORM query made through a user's session (SELECT, UPDATE, DELETE,
+# Session.get) only sees rows that user owns: projects by owner_id, and
+# everything under a project (videos, transcripts, jobs, clips, exports,
+# packages, revisions) through its project. A row someone else owns behaves
+# exactly like a row that doesn't exist (404), so ids can't be probed.
+# Queries can opt out with .execution_options(all_owners=True) (auth code,
+# unique-name checks that must stay internal).
+
+def _owned_projects(uid):
+    return select(Project.id).where(Project.owner_id == uid)
+
+
+def _owned_clips(uid):
+    return select(Clip.id).where(Clip.project_id.in_(_owned_projects(uid)))
+
+
+def _criteria(uid):
+    return [
+        with_loader_criteria(Project, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(Video, lambda c: c.project_id.in_(_owned_projects(uid)), include_aliases=True),
+        with_loader_criteria(VideoSegment, lambda c: c.video_id.in_(
+            select(Video.id).where(Video.project_id.in_(_owned_projects(uid)))), include_aliases=True),
+        with_loader_criteria(ProcessingJob, lambda c: c.project_id.in_(_owned_projects(uid)), include_aliases=True),
+        with_loader_criteria(Transcript, lambda c: c.project_id.in_(_owned_projects(uid)), include_aliases=True),
+        with_loader_criteria(Clip, lambda c: c.project_id.in_(_owned_projects(uid)), include_aliases=True),
+        with_loader_criteria(Export, lambda c: c.clip_id.in_(_owned_clips(uid)), include_aliases=True),
+        with_loader_criteria(YouTubePackage, lambda c: c.clip_id.in_(_owned_clips(uid)), include_aliases=True),
+        with_loader_criteria(ClipRevision, lambda c: c.clip_id.in_(_owned_clips(uid)), include_aliases=True),
+        with_loader_criteria(AssistantSession, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(AssistantMessage, lambda c: c.session_id.in_(
+            select(AssistantSession.id).where(AssistantSession.owner_id == uid)), include_aliases=True),
+        with_loader_criteria(AssistantTask, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(UrlImport, lambda c: c.owner_id == uid, include_aliases=True),
+    ]
+
+
+@event.listens_for(Session, "do_orm_execute")
+def _owner_filter(state):
+    uid = state.session.info.get("user_id")
+    if uid is None or state.execution_options.get("all_owners"):
+        return
+    if state.is_select or state.is_update or state.is_delete:
+        state.statement = state.statement.options(*_criteria(uid))
+
+
+_OWNED = ("Project", "AssistantSession", "AssistantTask", "UrlImport")
+
+
+@event.listens_for(Session, "before_flush")
+def _set_owner(session, _ctx, _instances):
+    """New top-level rows belong to the signed-in user. Rows made by a
+    background job inherit the owner from what they belong to."""
+    uid = session.info.get("user_id")
+    for obj in session.new:
+        if type(obj).__name__ not in _OWNED or obj.owner_id is not None:
+            continue
+        if uid is not None:
+            obj.owner_id = uid
+        elif isinstance(obj, AssistantTask) and obj.session_id:
+            owner = session.execute(select(AssistantSession.owner_id).where(AssistantSession.id == obj.session_id)
+                                    .execution_options(all_owners=True)).scalar()
+            obj.owner_id = owner
+
+
 def init_db():
     """Initialize database tables."""
     Base.metadata.create_all(bind=engine)
     upgrade_schema()
+    _rebuild_projects_table()
+    _ensure_owner_indexes()
+    assign_unowned_rows()
+
+
+OWNER_USERNAME = "owner"   # built-in admin; owns everything made in desktop mode
+
+
+def _backup_database(tag: str) -> None:
+    import logging
+    import sqlite3
+    from datetime import datetime
+    if not DATABASE_PATH.is_file():
+        return
+    backup = DATABASE_PATH.with_name(f"{DATABASE_PATH.name}.bak-{tag}-{datetime.now():%Y%m%d-%H%M%S}")
+    src, dst = sqlite3.connect(str(DATABASE_PATH)), sqlite3.connect(str(backup))
+    with dst:
+        src.backup(dst)
+    src.close()
+    dst.close()
+    logging.getLogger(__name__).info(f"Database backed up to {backup}")
+
+
+def _rebuild_projects_table() -> bool:
+    """Project names used to be unique across the whole app; with accounts
+    they're unique per owner. SQLite can't drop a UNIQUE constraint, so the
+    table is rebuilt (the documented 12-step procedure): same columns, same
+    ids, all rows copied, foreign keys checked before committing."""
+    import re
+    with engine.connect() as conn:
+        ddl = conn.exec_driver_sql("select sql from sqlite_master where type='table' and name='projects'").scalar() or ""
+    if not re.search(r",\s*UNIQUE \(name\)", ddl):
+        return False
+    _backup_database("accounts")
+    new_ddl = re.sub(r",\s*UNIQUE \(name\)", "", ddl).replace("CREATE TABLE projects", "CREATE TABLE projects_new", 1)
+    raw = engine.raw_connection()
+    try:
+        cur = raw.cursor()
+        cur.execute("PRAGMA foreign_keys=OFF")
+        cur.execute("BEGIN")
+        cur.execute(new_ddl)
+        cur.execute("INSERT INTO projects_new SELECT * FROM projects")
+        n_old = cur.execute("SELECT count(*) FROM projects").fetchone()[0]
+        n_new = cur.execute("SELECT count(*) FROM projects_new").fetchone()[0]
+        if n_old != n_new:
+            raise RuntimeError(f"projects copy mismatch {n_old} != {n_new}")
+        cur.execute("DROP TABLE projects")
+        cur.execute("ALTER TABLE projects_new RENAME TO projects")
+        cur.execute("CREATE INDEX IF NOT EXISTS ix_projects_id ON projects (id)")
+        bad = cur.execute("PRAGMA foreign_key_check").fetchall()
+        if bad:
+            raise RuntimeError(f"foreign key check failed: {bad[:5]}")
+        cur.execute("COMMIT")
+    except Exception:
+        raw.rollback()
+        raise
+    finally:
+        raw.cursor().execute("PRAGMA foreign_keys=ON")
+        raw.close()
+    import logging
+    logging.getLogger(__name__).info("projects table rebuilt: names are now unique per owner")
+    return True
+
+
+def _ensure_owner_indexes() -> None:
+    with engine.begin() as conn:
+        for table in ("projects", "assistant_sessions", "assistant_tasks", "url_imports"):
+            conn.exec_driver_sql(f"CREATE INDEX IF NOT EXISTS ix_{table}_owner_id ON {table} (owner_id)")
+        conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ux_projects_owner_name ON projects (owner_id, name)")
+
+
+def owner_user_id() -> int:
+    """Id of the built-in admin account (created on first start)."""
+    with SessionLocal() as db:
+        u = db.query(User).filter(User.username == OWNER_USERNAME).first()
+        if u is None:
+            u = User(username=OWNER_USERNAME, role="admin", password_hash=None, disabled=False)
+            db.add(u)
+            db.commit()
+        return u.id
+
+
+def assign_unowned_rows() -> dict:
+    """Rows from before accounts existed (or made by a job without an owner)
+    belong to the built-in admin. Nothing is deleted or changed otherwise."""
+    oid = owner_user_id()
+    done = {}
+    with engine.begin() as conn:
+        for table in ("projects", "assistant_sessions", "assistant_tasks", "url_imports"):
+            done[table] = conn.exec_driver_sql(f"UPDATE {table} SET owner_id = ? WHERE owner_id IS NULL", (oid,)).rowcount
+    return done
 
 
 # Columns added after the first release. SQLite's create_all() never alters
 # existing tables, so add any that are missing. Additive only: no column is
 # ever dropped or changed, and existing rows keep their data.
 _ADDED_COLUMNS = {
+    "assistant_sessions": {"owner_id": "INTEGER"},
+    "assistant_tasks": {"owner_id": "INTEGER"},
     "projects": {
+        "owner_id": "INTEGER",
         "source_type": "VARCHAR(20)",
         "source_url": "VARCHAR(500)",
         "source_video_id": "VARCHAR(32)",
@@ -375,6 +599,7 @@ _ADDED_COLUMNS = {
         "source_url": "VARCHAR(500)",
     },
     "url_imports": {
+        "owner_id": "INTEGER",
         "auto_analyze": "BOOLEAN NOT NULL DEFAULT 0",
         "length_preset": "VARCHAR(10)",
         "provider": "VARCHAR(30)",

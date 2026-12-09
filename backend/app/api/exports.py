@@ -99,8 +99,9 @@ class ExportRequest(BaseModel):
     fades: Optional[bool] = None
 
 
-def _check_brand(kit_id: Optional[str]) -> None:
-    if kit_id and get_kit(kit_id) is None:
+def _check_brand(kit_id: Optional[str], db: Optional[Session] = None) -> None:
+    owner = db.info.get("user_id") if db is not None else None
+    if kit_id and get_kit(kit_id, owner) is None:
         raise HTTPException(status_code=400, detail="That brand kit doesn't exist")
 
 
@@ -143,7 +144,7 @@ def batch_export(body: BatchExportRequest, db: Session = Depends(get_db)):
     They run one after another on the background worker (8 GB RAM friendly)."""
     if not db.get(Project, body.project_id):
         raise HTTPException(status_code=404, detail="Project not found")
-    _check_brand(body.brand_kit_id)
+    _check_brand(body.brand_kit_id, db)
     q = db.query(Clip).filter(Clip.project_id == body.project_id)
     if body.clip_ids:
         q = q.filter(Clip.id.in_(body.clip_ids), Clip.status != "rejected")
@@ -263,7 +264,7 @@ def start_export(clip_id: int, body: Optional[ExportRequest] = None, db: Session
     if clip.status == "rejected":
         raise HTTPException(status_code=400, detail="Cannot export a rejected clip")
 
-    _check_brand(body.brand_kit_id if body else None)
+    _check_brand(body.brand_kit_id if body else None, db)
     if _running_export(db, clip_id):
         raise HTTPException(status_code=409, detail="Export already in progress for this clip")
     export = _queue_export(db, clip, body.model_dump(exclude_none=True) if body is not None else {})

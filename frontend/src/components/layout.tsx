@@ -1,5 +1,6 @@
 import React from "react"
 import { NavLink, useLocation, useNavigate } from "react-router-dom"
+import { useAuth } from "./auth"
 import {
   LayoutDashboard,
   FolderKanban,
@@ -15,6 +16,8 @@ import {
   Clapperboard,
   Bot,
   Image as ImageIcon,
+  LogOut,
+  UserCircle2,
 } from "lucide-react"
 import { Button, cx } from "./ui"
 import { api, formatBytes } from "../api"
@@ -104,6 +107,28 @@ const EngineCard = () => {
   )
 }
 
+// --------------------------------------------------------------- account (server mode only)
+const AccountCard = ({ onNavigate }: { onNavigate?: () => void }) => {
+  const { enabled, user, signOut } = useAuth()
+  const navigate = useNavigate()
+  if (!enabled || !user) return null
+  return (
+    <div className="flex items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2">
+      <button className="flex items-center gap-2 min-w-0 flex-1 text-left" title="Account"
+        onClick={() => { navigate("/account"); onNavigate?.() }}>
+        <UserCircle2 className="w-5 h-5 text-slate-400 shrink-0" />
+        <span className="min-w-0">
+          <span className="block text-[13px] text-slate-200 truncate">{user.username}</span>
+          <span className="block text-[10.5px] text-slate-500">{user.role === "admin" ? "Administrator" : "Account"}</span>
+        </span>
+      </button>
+      <button onClick={signOut} className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-white/[0.06]" title="Sign out">
+        <LogOut className="w-4 h-4" />
+      </button>
+    </div>
+  )
+}
+
 // --------------------------------------------------------------- navigation
 const NAV: { group: string; items: { label: string; icon: React.ElementType; path: string; match?: string[] }[] }[] = [
   {
@@ -179,7 +204,8 @@ const SidebarContent = ({ onNavigate }: { onNavigate?: () => void }) => {
           </div>
         ))}
       </nav>
-      <div className="p-4">
+      <div className="p-4 space-y-3">
+        <AccountCard onNavigate={onNavigate} />
         <EngineCard />
       </div>
     </div>
@@ -198,6 +224,7 @@ const TITLES: [string, string][] = [
   ["/studio", "Creator Studio"],
   ["/history", "Activity"],
   ["/settings", "Settings"],
+  ["/account", "Account"],
   ["/", "Dashboard"],
 ]
 

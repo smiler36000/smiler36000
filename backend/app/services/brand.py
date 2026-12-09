@@ -75,17 +75,29 @@ def _with_defaults(kit: Dict[str, Any]) -> Dict[str, Any]:
     return {**DEFAULT_KIT, **kit}
 
 
-def list_kits() -> List[Dict[str, Any]]:
+def kit_owner(kit: Dict[str, Any]) -> int:
+    """Kits from before accounts belong to the built-in admin account."""
+    if kit.get("owner_id"):
+        return int(kit["owner_id"])
+    from app.database import owner_user_id
+    return owner_user_id()
+
+
+def list_kits(owner_id: Optional[int] = None) -> List[Dict[str, Any]]:
+    """All kits, or only one account's kits."""
     with _lock:
-        return [_with_defaults(k) for k in _load()]
+        kits = [_with_defaults(k) for k in _load()]
+    return kits if owner_id is None else [k for k in kits if kit_owner(k) == owner_id]
 
 
-def get_kit(kit_id: Optional[str]) -> Optional[Dict[str, Any]]:
+def get_kit(kit_id: Optional[str], owner_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """The kit, or None if it doesn't exist (or belongs to someone else when
+    owner_id is given)."""
     if not kit_id:
         return None
     for k in list_kits():
         if k["id"] == kit_id:
-            return k
+            return k if owner_id is None or kit_owner(k) == owner_id else None
     return None
 
 
@@ -122,11 +134,14 @@ def validate_fields(fields: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def create_kit(name: str) -> Dict[str, Any]:
+def create_kit(name: str, owner_id: Optional[int] = None) -> Dict[str, Any]:
     fields = validate_fields({"name": name or "My brand"})
+    if owner_id is None:
+        from app.database import owner_user_id
+        owner_id = owner_user_id()
     with _lock:
         kits = _load()
-        kit = {**DEFAULT_KIT, **fields, "id": uuid.uuid4().hex[:12]}
+        kit = {**DEFAULT_KIT, **fields, "id": uuid.uuid4().hex[:12], "owner_id": owner_id}
         kits.append(kit)
         _save(kits)
     return kit

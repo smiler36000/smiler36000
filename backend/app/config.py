@@ -95,7 +95,8 @@ EXPORTS_DIR = CLIPPILOT_STORAGE / "exports"
 UPLOADS_DIR = CLIPPILOT_STORAGE / "uploads"
 
 # AI model cache (Whisper weights downloaded from Hugging Face)
-MODELS_DIR = CLIPPILOT_STORAGE / "models"
+# Models can live elsewhere (e.g. a separate persistent volume on a server)
+MODELS_DIR = _env_path("CLIPPILOT_MODELS_DIR", CLIPPILOT_STORAGE / "models")
 
 # Still images used as preview fallback (videos the browser can't play)
 THUMBNAILS_DIR = CLIPPILOT_STORAGE / "thumbnails"
@@ -193,3 +194,20 @@ __all__ = [
     "SUPPORTED_VIDEO_EXTENSIONS",
     "ensure_directories",
 ]
+
+
+# ============================================================
+# Accounts (public/server mode)
+# ============================================================
+# off (default): desktop app on 127.0.0.1, no sign-in, everything belongs to
+#                the built-in "owner" account; requests from other machines
+#                are refused.
+# on:            sign-in required for /api (except sign-in itself and health);
+#                each user only sees their own projects.
+AUTH_ENABLED = os.environ.get("CLIPPILOT_AUTH", "off").strip().lower() in ("on", "1", "true", "yes")
+# Browser addresses allowed to call the API from another site (e.g. the
+# Cloudflare Pages address). Comma-separated, exact origins.
+ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("CLIPPILOT_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+# Session cookie: "auto" = Secure when the request arrived over HTTPS
+COOKIE_SECURE = os.environ.get("CLIPPILOT_COOKIE_SECURE", "auto").strip().lower()
+COOKIE_SAMESITE = os.environ.get("CLIPPILOT_COOKIE_SAMESITE", "lax").strip().lower()

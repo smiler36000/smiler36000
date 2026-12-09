@@ -20,7 +20,10 @@ from app.config import (
     THUMBNAILS_DIR,
     UPLOADS_DIR,
 )
+from app.api.auth import current_user
+from app.config import AUTH_ENABLED
 from app.database import Clip, Export, ProcessingJob, Project, get_db
+from app.services.accounts import CurrentUser
 
 router = APIRouter(tags=["history"])
 
@@ -88,7 +91,10 @@ def _folder_size(path) -> tuple:
 
 
 @router.get("/storage")
-def storage():
+def storage(user: CurrentUser = Depends(current_user)):
+    if AUTH_ENABLED and not user.is_admin:     # server folders are the administrator's business
+        usage = shutil.disk_usage(CLIPPILOT_STORAGE)
+        return {"folders": {}, "drive": {"path": "", "free_bytes": usage.free, "total_bytes": usage.total}}
     folders = {
         "uploads": UPLOADS_DIR,
         "exports": EXPORTS_DIR,

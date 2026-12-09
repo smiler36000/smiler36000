@@ -12,10 +12,13 @@ import { Projects } from "./pages/Projects"
 import { CreatorStudio } from "./pages/CreatorStudio"
 import { Assistant } from "./pages/Assistant"
 import { Thumbnails } from "./pages/Thumbnails"
+import { Account } from "./pages/Account"
+import { AuthGate } from "./components/auth"
 
 function App() {
   return (
     <BrowserRouter>
+      <AuthGate>
       <Layout>
         <Routes>
           <Route path="/" element={<Dashboard />} />
@@ -30,8 +33,10 @@ function App() {
           <Route path="/studio" element={<CreatorStudio />} />
           <Route path="/assistant" element={<Assistant />} />
           <Route path="/thumbnails" element={<Thumbnails />} />
+          <Route path="/account" element={<Account />} />
         </Routes>
       </Layout>
+      </AuthGate>
     </BrowserRouter>
   )
 }

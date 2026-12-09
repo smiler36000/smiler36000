@@ -308,7 +308,8 @@ async def caption_preview(clip_id: int, body: CaptionPreviewRequest, db: Session
 
 
 @router.get("/{clip_id}/caption-preview.mp4")
-def caption_preview_file(clip_id: int):
+def caption_preview_file(clip_id: int, db: Session = Depends(get_db)):
+    _get_clip(db, clip_id)                     # 404 unless it's the user's clip
     path = PREVIEWS_DIR / f"clip_{clip_id}.mp4"
     if not path.is_file():
         raise HTTPException(status_code=404, detail="No preview rendered yet")

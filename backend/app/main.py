@@ -17,9 +17,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from app import config
 from app.config import PROJECT_ROOT
 from app.database import init_db
-from app.api import projects, upload, process, clips, exports, health, media, settings, sources, history, brand, studio, assistant, gallery
+from app.api import auth, projects, upload, process, clips, exports, health, media, settings, sources, history, brand, studio, assistant, gallery
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
 from app.utils.job_manager import import_manager, job_manager
 
@@ -61,16 +62,21 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS - only needed for the Vite dev server (the built app is same-origin)
+# Who is making each /api request (desktop owner, or the signed-in user)
+app.middleware("http")(auth.auth_middleware)
+
+# CORS - the Vite dev server, plus any origins set in CLIPPILOT_ALLOWED_ORIGINS
+# (e.g. the Cloudflare Pages address in server mode)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] + config.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 # Include routers
+app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(projects.router, prefix="/api/projects", tags=["projects"])
 app.include_router(upload.router, prefix="/api/upload", tags=["upload"])
 app.include_router(process.router, prefix="/api/process", tags=["process"])
