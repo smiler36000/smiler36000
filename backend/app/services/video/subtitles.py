@@ -31,7 +31,10 @@ CAPTION_STYLES = {
     "boxed": {"label": "Boxed", "words": 5},
     "bold": {"label": "Bold impact", "words": 3},
     "minimal": {"label": "Minimal", "words": 6},
+    "karaoke": {"label": "Karaoke fill", "words": 4},
+    "podcast": {"label": "Podcast", "words": 8},
 }
+OUTLINES = {"auto": None, "none": 0.0, "thin": 0.5, "thick": 1.8}
 POSITIONS = {"bottom": 2, "middle": 5, "top": 8}
 # Fonts that ship with Windows 10/11 (libass finds them in the system font folder)
 FONTS = ["Arial", "Arial Black", "Segoe UI", "Segoe UI Black", "Impact", "Bahnschrift", "Verdana",
@@ -61,6 +64,10 @@ class CaptionOptions:
     speaker_colors: bool = False
     # Font family; None = the style's own font (Arial / Arial Black)
     font: Optional[str] = None
+    # Semi-transparent box behind the text (any style)
+    box_background: bool = False
+    # Outline thickness: auto (style default) | none | thin | thick
+    outline: str = "auto"
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> "CaptionOptions":
@@ -76,6 +83,8 @@ class CaptionOptions:
             o.words_per_line = max(1, min(int(o.words_per_line), 8))
         if o.font not in FONTS:
             o.font = None
+        if o.outline not in OUTLINES:
+            o.outline = "auto"
         for attr in ("text_color", "accent_color"):
             if not re.fullmatch(r"#[0-9A-Fa-f]{6}", getattr(o, attr) or ""):
                 setattr(o, attr, cls.__dataclass_fields__[attr].default)
@@ -166,7 +175,7 @@ def _header(o: CaptionOptions, width: int, height: int) -> str:
     vertical = height > width
     base_size = min(width, height) * (0.075 if vertical else 0.06)
     scale = SIZES[o.size]
-    style_scale = {"bold": 1.25, "pop": 1.2, "minimal": 0.8}.get(o.style, 1.0)
+    style_scale = {"bold": 1.25, "pop": 1.2, "minimal": 0.8, "podcast": 0.8, "karaoke": 1.05}.get(o.style, 1.0)
     font_size = int(base_size * scale * style_scale)
     align = POSITIONS[o.position]
     margin_v = int(height * (0.22 if vertical else 0.08)) if o.position != "middle" else 0
@@ -187,6 +196,21 @@ def _header(o: CaptionOptions, width: int, height: int) -> str:
         primary = accent
     elif o.style == "minimal":
         bold, outline, shadow = 0, max(1, font_size // 28), 1
+    elif o.style == "karaoke":
+        # \kf fills each word from SecondaryColour (not yet said) to PrimaryColour
+        primary, accent = accent, text
+        outline = max(3, font_size // 11)
+    elif o.style == "podcast":
+        font = "Segoe UI Semibold"
+        border_style, outline, shadow = 3, max(6, font_size // 4), 0
+        outline_c = "&H40101010"
+    if OUTLINES.get(o.outline) is not None and border_style == 1:
+        outline = int(round(max(0, font_size // 14) * OUTLINES[o.outline] + (0 if o.outline == "none" else 1)))
+        if o.outline == "none":
+            outline = 0
+    if o.box_background and border_style != 3:
+        border_style, outline, shadow = 3, max(5, font_size // 5), 0
+        outline_c = "&H50000000"
     if o.font:
         font = o.font
     return f"""[Script Info]
@@ -239,6 +263,16 @@ def build_events(words: List[Dict[str, Any]], start: float, o: CaptionOptions) -
                     parts.append("{\\c" + accent + "}" + t + "{\\c" + base + "}" if j == i else t)
                 if b > a:
                     events.append((a, b, speaker_tag + " ".join(parts)))
+        elif o.style == "karaoke":
+            # Smooth left-to-right fill timed to each spoken word
+            parts = []
+            t = chunk[0]["start"]
+            for i, w in enumerate(chunk):
+                nxt = chunk[i + 1]["start"] if i + 1 < len(chunk) else chunk[-1]["end"]
+                cs = max(1, int(round((max(nxt, w["end"]) - t) * 100))) if i + 1 == len(chunk) else max(1, int(round((nxt - t) * 100)))
+                parts.append("{\\kf" + str(cs) + "}" + _display(w["word"], o))
+                t = nxt
+            events.append((c_start, c_end, speaker_tag + " ".join(parts)))
         elif o.style == "pop":
             text = " ".join(_styled_word(w["word"], o, base, accent) for w in chunk)
             pop = "{\\fscx70\\fscy70\\t(0,90,\\fscx110\\fscy110)\\t(90,160,\\fscx100\\fscy100)}"

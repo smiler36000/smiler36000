@@ -12,6 +12,9 @@ import {
   X,
   HardDrive,
   Cpu,
+  Clapperboard,
+  Bot,
+  Image as ImageIcon,
 } from "lucide-react"
 import { Button, cx } from "./ui"
 import { api, formatBytes } from "../api"
@@ -107,9 +110,12 @@ const NAV: { group: string; items: { label: string; icon: React.ElementType; pat
     group: "Workspace",
     items: [
       { label: "Dashboard", icon: LayoutDashboard, path: "/" },
-      { label: "Projects", icon: FolderKanban, path: "/projects", match: ["/analyse"] },
-      { label: "AI Clip Finder", icon: Sparkles, path: "/clip-finder", match: ["/clip-editor"] },
-      { label: "Export Studio", icon: Download, path: "/export" },
+      { label: "My Videos", icon: FolderKanban, path: "/projects", match: ["/analyse"] },
+      { label: "AI Editing Assistant", icon: Bot, path: "/assistant" },
+      { label: "Clips", icon: Sparkles, path: "/clip-finder", match: ["/clip-editor"] },
+      { label: "Thumbnails", icon: ImageIcon, path: "/thumbnails" },
+      { label: "Creator Studio", icon: Clapperboard, path: "/studio" },
+      { label: "Exports", icon: Download, path: "/export" },
     ],
   },
   {
@@ -182,11 +188,14 @@ const SidebarContent = ({ onNavigate }: { onNavigate?: () => void }) => {
 
 const TITLES: [string, string][] = [
   ["/clip-editor", "Clip Editor"],
-  ["/clip-finder", "AI Clip Finder"],
-  ["/projects", "Projects"],
+  ["/clip-finder", "Clips"],
+  ["/projects", "My Videos"],
+  ["/assistant", "AI Editing Assistant"],
+  ["/thumbnails", "Thumbnails"],
   ["/upload", "New project"],
   ["/analyse", "Ready to analyse"],
-  ["/export", "Export Studio"],
+  ["/export", "Exports"],
+  ["/studio", "Creator Studio"],
   ["/history", "Activity"],
   ["/settings", "Settings"],
   ["/", "Dashboard"],

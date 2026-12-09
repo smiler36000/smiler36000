@@ -9,6 +9,9 @@ import { Settings } from "./pages/Settings"
 import { AnalysisConfirm } from "./pages/AnalysisConfirm"
 import { History } from "./pages/History"
 import { Projects } from "./pages/Projects"
+import { CreatorStudio } from "./pages/CreatorStudio"
+import { Assistant } from "./pages/Assistant"
+import { Thumbnails } from "./pages/Thumbnails"
 
 function App() {
   return (
@@ -24,6 +27,9 @@ function App() {
           <Route path="/settings" element={<Settings />} />
           <Route path="/analyse" element={<AnalysisConfirm />} />
           <Route path="/history" element={<History />} />
+          <Route path="/studio" element={<CreatorStudio />} />
+          <Route path="/assistant" element={<Assistant />} />
+          <Route path="/thumbnails" element={<Thumbnails />} />
         </Routes>
       </Layout>
     </BrowserRouter>

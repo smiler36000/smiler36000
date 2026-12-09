@@ -110,6 +110,9 @@ class ProcessingJob(Base):
     transcript_reused = Column(Boolean, nullable=False, default=False, server_default="0")
     # Seconds spent on (optional) speaker detection; excluded from time estimates
     speaker_seconds = Column(Float, nullable=True)
+    # Requested clip count / processing mode, and measured stage times
+    options = Column(JSON, nullable=True)
+    timings = Column(JSON, nullable=True)
 
 
 class Transcript(Base):
@@ -162,6 +165,15 @@ class Clip(Base):
     score_details = Column(JSON, nullable=True)
     # Suggested titles, description, hashtags (offline or local AI); user edits saved here
     social_metadata = Column(JSON, nullable=True)
+    # Manual crop position (0..1 horizontal centre) for the "manual" framing mode
+    reframe_x = Column(Float, nullable=True)
+    # Creator Studio: analysis + the user's chosen/edited title, description, tags
+    studio = Column(JSON, nullable=True)
+    # Creator Studio: last thumbnail design (layers, style, background)
+    thumbnail_spec = Column(JSON, nullable=True)
+    # Per-clip edit plan used for renders (aspect, framing, captions on/off,
+    # pause removal, audio, music, fades); set by the AI assistant or editor
+    edit_settings = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
 
 
@@ -175,6 +187,80 @@ class Export(Base):
     status = Column(String(50), default="pending", nullable=False)
     progress = Column(Integer, default=0, nullable=False)
     message = Column(Text, nullable=True)
+    # Options it was queued with (kept so a failed export can be retried)
+    options = Column(JSON, nullable=True)
+    render_seconds = Column(Float, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class YouTubePackage(Base):
+    """A "Prepare for YouTube" folder: video, thumbnail, title, description,
+    tags, subtitles. Built locally for manual upload; nothing is published."""
+    __tablename__ = "youtube_packages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    clip_id = Column(Integer, ForeignKey("clips.id"), nullable=False)
+    status = Column(String(50), default="pending", nullable=False)
+    progress = Column(Integer, default=0, nullable=False)
+    message = Column(Text, nullable=True)
+    preset = Column(String(20), nullable=False, default="shorts")
+    folder = Column(String(500), nullable=True)
+    options = Column(JSON, nullable=True)
+    files = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class AssistantSession(Base):
+    """One AI Editing Assistant conversation, tied to a project (video)."""
+    __tablename__ = "assistant_sessions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, nullable=True)          # None until a video is chosen / imported
+    state = Column(JSON, nullable=True)                  # active clip, last targets, pending confirmation, music
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class AssistantMessage(Base):
+    __tablename__ = "assistant_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, ForeignKey("assistant_sessions.id"), nullable=False, index=True)
+    role = Column(String(20), nullable=False)             # user | assistant
+    text = Column(Text, nullable=False)
+    actions = Column(JSON, nullable=True)                 # [{action, params, status, summary, refs, clips}]
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class ClipRevision(Base):
+    """Snapshot of a clip's editable state taken *before* an assistant edit.
+    Undo restores the snapshots of one group (one assistant action)."""
+    __tablename__ = "clip_revisions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, nullable=True, index=True)
+    group_id = Column(String(40), nullable=False, index=True)
+    clip_id = Column(Integer, ForeignKey("clips.id"), nullable=False, index=True)
+    label = Column(String(200), nullable=False)
+    snapshot = Column(JSON, nullable=False)
+    undone = Column(Boolean, nullable=False, default=False, server_default="0")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AssistantTask(Base):
+    """Longer assistant work (thumbnails for many clips) run on the job worker."""
+    __tablename__ = "assistant_tasks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    session_id = Column(Integer, nullable=True, index=True)
+    kind = Column(String(40), nullable=False)
+    params = Column(JSON, nullable=True)
+    status = Column(String(30), default="pending", nullable=False)
+    progress = Column(Integer, default=0, nullable=False)
+    message = Column(Text, nullable=True)
+    result = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -202,6 +288,8 @@ class UrlImport(Base):
     auto_analyze = Column(Boolean, default=False, nullable=False)
     length_preset = Column(String(10), nullable=True)
     retrieval_mode = Column(String(20), nullable=True)   # auto | full | audio_first
+    # Extra analysis options when started from the AI assistant (clip count, auto render)
+    analysis_options = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
@@ -260,11 +348,21 @@ _ADDED_COLUMNS = {
         "reframe_cache": "JSON",
         "score_details": "JSON",
         "social_metadata": "JSON",
+        "reframe_x": "FLOAT",
+        "studio": "JSON",
+        "thumbnail_spec": "JSON",
+        "edit_settings": "JSON",
+    },
+    "exports": {
+        "options": "JSON",
+        "render_seconds": "FLOAT",
     },
     "processing_jobs": {
         "whisper_model": "VARCHAR(20)",
         "transcript_reused": "BOOLEAN NOT NULL DEFAULT 0",
         "speaker_seconds": "FLOAT",
+        "options": "JSON",
+        "timings": "JSON",
     },
     "transcripts": {
         "whisper_model": "VARCHAR(20)",
@@ -282,6 +380,7 @@ _ADDED_COLUMNS = {
         "provider": "VARCHAR(30)",
         "retrieval_method": "VARCHAR(40)",
         "retrieval_mode": "VARCHAR(20)",
+        "analysis_options": "JSON",
     },
 }
 

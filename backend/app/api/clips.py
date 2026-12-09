@@ -155,6 +155,8 @@ def delete_clip(clip_id: int, db: Session = Depends(get_db)):
             raise HTTPException(status_code=409, detail="An export of this clip is still running")
         files.append(e.export_path)
         db.delete(e)
+    from app.database import ClipRevision
+    db.query(ClipRevision).filter(ClipRevision.clip_id == clip_id).delete()   # undo snapshots of this clip
     db.flush()  # exports must be deleted before the clip (foreign key)
     db.delete(clip)
     db.commit()
@@ -264,7 +266,7 @@ class CaptionPreviewRequest(BaseModel):
     options: Optional[dict] = None
     aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     seconds: float = 6.0
-    reframe: Optional[Literal["auto", "center", "follow", "split"]] = None
+    reframe: Optional[Literal["auto", "center", "follow", "split", "manual"]] = None
 
 
 @router.post("/{clip_id}/caption-preview")
@@ -348,7 +350,7 @@ def clip_speakers(clip_id: int, db: Session = Depends(get_db)):
 
 @router.get("/{clip_id}/reframe")
 async def reframe_info(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9:16",
-                       mode: Literal["auto", "center", "follow", "split"] = "auto",
+                       mode: Literal["auto", "center", "follow", "split", "manual"] = "auto",
                        db: Session = Depends(get_db)):
     """Analyse faces/scenes in the clip (cached) and show the planned framing."""
     clip = _get_clip(db, clip_id)
@@ -367,7 +369,7 @@ async def reframe_info(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9
 
 @router.get("/{clip_id}/reframe-sheet.jpg")
 async def reframe_sheet(clip_id: int, aspect: Literal["9:16", "1:1", "16:9"] = "9:16",
-                        mode: Literal["auto", "center", "follow", "split"] = "auto",
+                        mode: Literal["auto", "center", "follow", "split", "manual"] = "auto",
                         db: Session = Depends(get_db)):
     """Six frames from the clip with the planned crop drawn on them (green box)
     and detected faces (thin yellow boxes). Real frames, real plan."""

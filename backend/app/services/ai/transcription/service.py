@@ -178,6 +178,7 @@ class TranscriptionService:
         self,
         video_path: str,
         progress: Optional[ProgressCallback] = None,
+        beam_size: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Transcribe a video file.
 
@@ -219,7 +220,7 @@ class TranscriptionService:
                 segments_iter, info = model.transcribe(
                     audio,
                     language=self.language or language,
-                    beam_size=WHISPER_BEAM_SIZE,
+                    beam_size=beam_size or WHISPER_BEAM_SIZE,
                     vad_filter=True,
                     word_timestamps=True,
                 )
@@ -270,6 +271,7 @@ def transcribe_video(
     video_path: str,
     progress: Optional[ProgressCallback] = None,
     model_size: str = WHISPER_MODEL_SIZE,
+    beam_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Module-level helper used by the processing pipeline."""
-    return TranscriptionService(model_size=model_size).transcribe(video_path, progress)
+    return TranscriptionService(model_size=model_size).transcribe(video_path, progress, beam_size=beam_size)

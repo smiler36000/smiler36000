@@ -84,7 +84,7 @@ class ExportRequest(BaseModel):
     # highlight_keywords, words_per_line, text_color, accent_color)
     captions: Optional[dict] = None
     # Framing: auto (follow faces if found), center, follow, split (two people, 9:16)
-    reframe: Optional[Literal["auto", "center", "follow", "split"]] = None
+    reframe: Optional[Literal["auto", "center", "follow", "split", "manual"]] = None
     # Pause/filler removal: {"remove_pauses": bool, "max_pause": s, "remove_fillers": bool}
     tighten: Optional[dict] = None
     normalize_audio: Optional[bool] = None
@@ -93,6 +93,10 @@ class ExportRequest(BaseModel):
     fps: Optional[Literal[30, 60]] = None
     # Brand kit id; "" = no branding for this export; omitted = default kit
     brand_kit_id: Optional[str] = None
+    # Background music: {"upload": id from /api/assistant/music, "volume": 0.05-0.5}
+    music: Optional[dict] = None
+    # Short fade in/out at the start and end
+    fades: Optional[bool] = None
 
 
 def _check_brand(kit_id: Optional[str]) -> None:
@@ -113,6 +117,7 @@ def _queue_export(db: Session, clip: Clip, options: dict) -> Export:
         status="pending",
         progress=0,
         message="Waiting in queue",
+        options=dict(options) if options else None,
     )
     db.add(export)
     db.commit()
@@ -230,6 +235,23 @@ def download_export(export_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=410, detail="The exported file was moved or deleted")
     return FileResponse(export.export_path, media_type="video/mp4",
                         filename=os.path.basename(export.export_path))
+
+
+@router.post("/{export_id}/retry")
+def retry_export(export_id: int, db: Session = Depends(get_db)):
+    """Queue a failed or cancelled export again with the same options."""
+    old = db.get(Export, export_id)
+    if not old:
+        raise HTTPException(status_code=404, detail="Export not found")
+    if old.status not in ("failed", "cancelled"):
+        raise HTTPException(status_code=409, detail="Only failed or cancelled exports can be retried")
+    clip = db.get(Clip, old.clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if _running_export(db, clip.id):
+        raise HTTPException(status_code=409, detail="Export already in progress for this clip")
+    export = _queue_export(db, clip, dict(old.options or {}))
+    return {**export_to_dict(export), "message": "Export queued again"}
 
 
 @router.post("/{clip_id}/export")

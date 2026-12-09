@@ -42,18 +42,18 @@ class Settings(BaseModel):
     min_clip_duration: int = Field(15, ge=5, le=120)
     target_clip_duration: int = Field(30, ge=5, le=180)
     max_clip_duration: int = Field(60, ge=10, le=180)
-    max_clips: int = Field(5, ge=1, le=20)
+    max_clips: int = Field(5, ge=1, le=50)
     aspect_ratio: AspectRatio = "9:16"
     burn_subtitles: bool = True
     video_quality: Quality = "medium"
     # Caption defaults (each clip can override them in the Clip Editor)
-    caption_style: Literal["clean", "highlight", "pop", "boxed", "bold", "minimal"] = "highlight"
+    caption_style: Literal["clean", "highlight", "pop", "boxed", "bold", "minimal", "karaoke", "podcast"] = "highlight"
     caption_position: Literal["bottom", "middle", "top"] = "bottom"
     caption_size: Literal["small", "medium", "large"] = "medium"
     caption_uppercase: bool = False
     caption_keywords: bool = True
     # Smart reframing default: auto = follow faces when found, else centre
-    reframe_mode: Literal["auto", "center", "follow", "split"] = "auto"
+    reframe_mode: Literal["auto", "center", "follow", "split", "manual"] = "auto"
     # Tightening and audio
     remove_pauses: bool = False
     max_pause: float = Field(0.6, ge=0.3, le=3.0)
@@ -65,6 +65,8 @@ class Settings(BaseModel):
     brand_kit_id: Optional[str] = None        # default brand kit for exports (None = no branding)
     # Speaker detection during analysis (experimental, optional models)
     detect_speakers: bool = False
+    # Speed vs quality for analysis and renders: fast | balanced | high (see services/perf.py)
+    processing_mode: Literal["fast", "balanced", "high"] = "balanced"
 
     @model_validator(mode="after")
     def _check_durations(self):

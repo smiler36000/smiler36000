@@ -10,6 +10,7 @@ Export job (Export):
 """
 
 import logging
+import os
 import threading
 import time
 
@@ -90,18 +91,27 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         progress(0, "Starting", status="transcribing", force=True)
 
         settings = load_settings()
-        opts = process_options.pop(job_id, None) or {}
+        opts = process_options.pop(job_id, None) or dict(job.options or {})
+        from app.config import TEMP_AUDIO_DIR, TEMP_DIR, TEMP_SEGMENTS_DIR
+        from app.services import perf
+        run_mode = opts.get("processing_mode") or settings.processing_mode
+        mode_cfg = perf.mode(run_mode)
+        wanted_clips = int(opts.get("clip_count") or settings.max_clips)
+        sampler = perf.ResourceSampler([TEMP_DIR, TEMP_AUDIO_DIR, TEMP_SEGMENTS_DIR]).__enter__()
+        selection_notes: list = []
         job.whisper_model = settings.whisper_model
         reused_all = True
         share = 100.0 / len(videos)
         all_clips = []
+        new_rows: list = []
         kept_total = 0
         section_note: list = []
         for n, video in enumerate(videos):
             base = n * share
 
             # 1. Probe (also fills in duration if the upload didn't)
-            info = probe_video(video.storage_path)
+            with sampler.stage("probe"):
+                info = probe_video(video.storage_path)
             if not info.get("has_audio"):
                 raise ProcessingError(f"'{video.filename}' has no audio track to transcribe")
             if info.get("duration"):
@@ -122,7 +132,9 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                           "audio_features": saved.audio_features}
             else:
                 reused_all = False
-                result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model)
+                with sampler.stage("transcription"):
+                    result = transcribe_video(video.storage_path, on_transcribe, model_size=settings.whisper_model,
+                                              beam_size=mode_cfg["beam_size"])
                 # Replace any previous transcript for this video
                 db.query(Transcript).filter(Transcript.video_id == video.id).delete()
                 db.add(Transcript(
@@ -166,7 +178,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             replaceable, kept = [], []
             for c in db.query(Clip).filter(Clip.video_id == video.id).all():
                 has_export = db.query(Export.id).filter(Export.clip_id == c.id).first() is not None
-                if c.status == "pending" and not c.user_edited and not has_export:
+                if c.status == "pending" and not c.user_edited and not has_export and not opts.get("keep_existing"):
                     replaceable.append(c)
                 else:
                     kept.append(c)
@@ -176,7 +188,11 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             config = settings.detection_config()
             config.update(opts.get("durations") or {})       # per-run length preset
             exclude = [(c.start_time, c.end_time) for c in kept]
-            limit = max(0, settings.max_clips - kept_visible)
+            # "Find N more" keeps everything and looks for N new clips;
+            # otherwise N is the total of visible clips for this video.
+            limit = wanted_clips if opts.get("keep_existing") else max(0, wanted_clips - kept_visible)
+            config["max_clips_per_video"] = max(limit, 1)
+            t_det = time.perf_counter()
             if result.get("word_timestamps"):
                 # v2: whole sentences + audio/delivery signals, with reasons
                 found = detect_v2(result["word_timestamps"], config, envelope=result.get("audio_features"),
@@ -184,6 +200,12 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                                   speakers=speaker_turns)
             else:
                 found = detect_clips(result["segments"], config, exclude=exclude, limit=limit)
+            sampler.stages["detection"] = round(sampler.stages.get("detection", 0.0) + time.perf_counter() - t_det, 2)
+            if len(found) < limit:
+                selection_notes.append(
+                    f"{video.filename}: {len(found)} of {limit} requested. The remaining moments either "
+                    f"overlapped chosen clips, started mid-thought, or scored under 40% of the best clip, "
+                    f"so they were left out instead of padding the list with weak or repeated clips.")
             kept_total += len(kept)
 
             video_text = " ".join(s.get("text", "") for s in result.get("segments") or [])
@@ -192,7 +214,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                 # hook title replaces the plain first-sentence title.
                 meta = generate_offline(c["text"], video_text)
                 meta["generated_at"] = utcnow().isoformat()
-                db.add(Clip(
+                new_rows.append(Clip(
                     project_id=project.id,
                     video_id=video.id,
                     start_time=c["start_time"],
@@ -204,6 +226,7 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                     score_details=c.get("details"),
                     social_metadata=meta,
                 ))
+                db.add(new_rows[-1])
             all_clips.extend(found)
 
             # 4. Audio-first videos: fetch only the picture for the clips
@@ -220,7 +243,8 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
                     progress(_b + share * (0.92 + 0.07 * (done / max(1, total))),
                              f"Fetching clip sections {done}/{total} ({video.filename})", force=True)
                 try:
-                    media_source.fetch_ranges(db, video, ranges, on_sections, cancel.is_set)
+                    with sampler.stage("sections"):
+                        media_source.fetch_ranges(db, video, ranges, on_sections, cancel.is_set)
                 except yd.RetrievalCancelled:
                     raise TranscriptionCancelled()
                 except (yd.YouTubeRetrievalError, media_source.MediaUnavailable) as e:
@@ -244,9 +268,23 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
             job.message = f"No clip of {settings.min_clip_duration}-{settings.max_clip_duration} s of speech was found"
         if section_note:
             job.message += f" (clip sections not fetched yet: {section_note[0][:160]})"
+        sampler.__exit__(None, None, None)
+        job.timings = {**sampler.summary(), "processing_mode": run_mode, "beam_size": mode_cfg["beam_size"],
+                       "whisper_model": settings.whisper_model, "requested_clips": wanted_clips,
+                       "found_clips": len(all_clips), "transcript_reused": reused_all,
+                       "selection_notes": selection_notes,
+                       **({"speaker_seconds": round(job.speaker_seconds, 1)} if job.speaker_seconds else {})}
         job.completed_at = utcnow()
         db.commit()
         logger.info(f"Processing job {job_id} completed: {len(all_clips)} clips")
+        if opts.get("auto_render") or opts.get("auto_thumbnails"):
+            # Progressive delivery: the best clips are rendered first, each one
+            # available as soon as it is done; the rest follow in the background.
+            try:
+                from app.services.assistant.delivery import queue_progressive
+                queue_progressive(db, project.id, {**opts, "new_clip_ids": [r.id for r in new_rows]})
+            except Exception:
+                logger.exception("Could not queue progressive renders")
 
     except TranscriptionCancelled:
         db.rollback()
@@ -260,6 +298,9 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         db.rollback()
         _finish_job(db, job_id, "failed", str(e)[:1000])
     finally:
+        s = locals().get("sampler")
+        if s is not None:
+            s._stop.set()
         db.close()
 
 
@@ -306,8 +347,17 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             export.status, export.message = "cancelled", "Cancelled by user"
             db.commit()
             return
-        opts = export_options.pop(export_id, None) or {}
+        opts = export_options.pop(export_id, None) or dict(export.options or {})
+        if opts.get("from_plan"):
+            # Queued by the assistant: use the clip's edit plan as it is *now*,
+            # so edits made while this render waited are included.
+            from app.services.assistant.editing import export_options as plan_options
+            clip_now = db.get(Clip, export.clip_id)
+            if clip_now is not None:
+                opts = {**plan_options(clip_now, opts.get("mode")), "from_plan": True, "mode": opts.get("mode")}
+                export.options = opts
         defaults = load_settings()
+        t_render = time.perf_counter()
         export.status, export.progress, export.message = "processing", 10, "Rendering"
         db.commit()
 
@@ -326,9 +376,14 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
             fps=opts.get("fps") or defaults.export_fps,
             # "" in the request means "no branding" for this export
             brand_kit_id=opts["brand_kit_id"] if "brand_kit_id" in opts else defaults.brand_kit_id,
+            music=opts.get("music"),
+            fades=bool(opts.get("fades")),
         )
+        if not os.path.isfile(output) or os.path.getsize(output) < 1024:
+            raise RuntimeError("The render finished but the output file is missing or empty")
 
         clip = db.get(Clip, export.clip_id)
+        export.render_seconds = round(time.perf_counter() - t_render, 2)
         export.export_path = output
         export.status = "completed"
         export.progress = 100
@@ -370,6 +425,11 @@ def recover_interrupted_jobs() -> None:
         from app.database import UrlImport
         for imp in db.query(UrlImport).filter(UrlImport.status.in_(["pending", "downloading", "checking"])):
             imp.status, imp.message, imp.completed_at = "failed", msg, utcnow()
+        from app.database import AssistantTask, YouTubePackage
+        for pkg in db.query(YouTubePackage).filter(YouTubePackage.status.in_(["pending", "processing"])):
+            pkg.status, pkg.message, pkg.completed_at = "failed", msg, utcnow()
+        for task in db.query(AssistantTask).filter(AssistantTask.status.in_(["pending", "processing"])):
+            task.status, task.message, task.completed_at = "failed", msg, utcnow()
         db.commit()
     finally:
         db.close()
@@ -420,6 +480,10 @@ def register_jobs() -> None:
     job_manager.register("process", run_processing_job)
     job_manager.register("export", run_export_job)
     job_manager.register("metadata_ai", run_metadata_job)   # optional local AI; same single worker
+    from app.services.studio.package import run_package_job
+    job_manager.register("youtube_package", run_package_job)   # Creator Studio; same single worker
+    from app.services.assistant.tasks import run_assistant_task
+    job_manager.register("assistant_task", run_assistant_task)  # AI assistant batch work (thumbnails)
 
     from app.services.sources.url_jobs import run_url_import
     from app.utils.job_manager import import_manager
