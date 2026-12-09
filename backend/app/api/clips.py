@@ -155,8 +155,10 @@ def delete_clip(clip_id: int, db: Session = Depends(get_db)):
             raise HTTPException(status_code=409, detail="An export of this clip is still running")
         files.append(e.export_path)
         db.delete(e)
-    from app.database import ClipRevision
-    db.query(ClipRevision).filter(ClipRevision.clip_id == clip_id).delete()   # undo snapshots of this clip
+    from app.services.cleanup import package_running, remove_clip_links
+    if package_running(db, [clip_id]):
+        raise HTTPException(status_code=409, detail="A YouTube package is still being prepared; wait for it or cancel it first.")
+    remove_clip_links(db, [clip_id])          # undo snapshots + package records of this clip
     db.flush()  # exports must be deleted before the clip (foreign key)
     db.delete(clip)
     db.commit()
