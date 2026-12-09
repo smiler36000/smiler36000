@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import type { CaptionOptions, CaptionWord } from "../api"
 
 const SAMPLE = "This is how your captions will look on the clip".split(" ")
-const WORDS: Record<string, number> = { clean: 4, highlight: 4, pop: 2, boxed: 5, bold: 3, minimal: 6 }
+const WORDS: Record<string, number> = { clean: 4, highlight: 4, pop: 2, boxed: 5, bold: 3, minimal: 6, karaoke: 4, podcast: 8 }
 const SIZE: Record<string, number> = { small: 0.8, medium: 1, large: 1.25 }
 
 /**
@@ -37,7 +37,9 @@ export const CaptionLivePreview = ({
   const upper = options.uppercase || bold
   const base = bold ? options.accent_color : options.text_color
   const accent = bold ? options.text_color : options.accent_color
-  const font = options.font || (bold ? "Arial Black" : "Arial")
+  const font = options.font || (bold ? "Arial Black" : style === "podcast" ? "Segoe UI Semibold" : "Arial")
+  const boxed = style === "boxed" || style === "podcast" || !!options.box_background
+  const outline = options.outline === "none" ? "none" : options.outline === "thick" ? "0 0 3px #000, 0 0 5px #000, 0 0 7px #000" : "0 0 2px #000, 0 0 3px #000, 0 2px 4px rgba(0,0,0,.6)"
   const fontSize = (style === "minimal" ? 13 : style === "bold" ? 20 : style === "pop" ? 19 : 16) * SIZE[options.size]
   const box = aspect === "9:16" ? "aspect-[9/16] w-[190px]" : aspect === "1:1" ? "aspect-square w-[240px]" : "aspect-video w-full"
   const pos = options.position === "top" ? "top-[14%]" : options.position === "middle" ? "top-1/2 -translate-y-1/2" : "bottom-[20%]"
@@ -55,14 +57,15 @@ export const CaptionLivePreview = ({
             fontSize,
             lineHeight: 1.25,
             color: base,
-            textShadow: style === "boxed" ? "none" : "0 0 2px #000, 0 0 3px #000, 0 2px 4px rgba(0,0,0,.6)",
-            background: style === "boxed" ? "rgba(0,0,0,0.6)" : "transparent",
-            padding: style === "boxed" ? "2px 8px" : 0,
+            textShadow: boxed ? "none" : outline,
+            background: boxed ? "rgba(0,0,0,0.6)" : "transparent",
+            padding: boxed ? "2px 8px" : 0,
             borderRadius: 6,
           }}
         >
           {chunk.map((w, k) => {
-            const lit = style === "highlight" && k === current
+            // karaoke: words fill in the accent colour as they are spoken
+            const lit = (style === "highlight" && k === current) || (style === "karaoke" && k <= current)
             return (
               <span key={k} style={{ color: lit ? accent : undefined }}>
                 {upper ? w.toUpperCase() : w}

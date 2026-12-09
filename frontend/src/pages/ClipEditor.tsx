@@ -499,6 +499,7 @@ export const ClipEditor = () => {
                 <option value="follow">Follow the main face</option>
                 <option value="split">Two people stacked (9:16)</option>
                 <option value="center">Centre crop</option>
+                <option value="manual">My crop position (set in Creator Studio)</option>
               </select>
               <Button
                 size="sm"

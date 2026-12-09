@@ -124,6 +124,9 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             if imp.length_preset in LENGTH_PRESETS:
                 preset = LENGTH_PRESETS[imp.length_preset]
                 process_options[job.id] = {"durations": {k: v for k, v in preset.items() if k != "label"}}
+            if imp.analysis_options:
+                process_options[job.id] = {**process_options.get(job.id, {}), **imp.analysis_options}
+                job.options = dict(imp.analysis_options)
             queued_job = job.id
         imp.status, imp.completed_at = "completed", utcnow()
         imp.message = (f"Retrieved the audio ({got / 1024 ** 2:.1f} MB); clip sections are fetched after analysis"

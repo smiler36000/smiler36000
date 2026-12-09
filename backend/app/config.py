@@ -99,6 +99,8 @@ MODELS_DIR = CLIPPILOT_STORAGE / "models"
 
 # Still images used as preview fallback (videos the browser can't play)
 THUMBNAILS_DIR = CLIPPILOT_STORAGE / "thumbnails"
+# Background music the user added (their own / licensed files only)
+MUSIC_DIR = CLIPPILOT_STORAGE / "music"
 
 # YouTube retrieval (yt-dlp).  Every cache stays on D:; yt-dlp needs a
 # JavaScript runtime (Deno) for YouTube, kept next to FFmpeg in tools/.
@@ -121,7 +123,7 @@ SEGMENT_MERGE_GAP = 20.0    # sections closer than this are fetched as one
 MIN_FREE_BYTES = 1024 ** 3  # always leave 1 GB free on D:
 
 _STORAGE_DIRS = [TEMP_DIR, EXPORTS_DIR, UPLOADS_DIR, MODELS_DIR, THUMBNAILS_DIR, YTDLP_CACHE_DIR,
-                 TEMP_AUDIO_DIR, TEMP_SEGMENTS_DIR, WORKING_DIR]
+                 TEMP_AUDIO_DIR, TEMP_SEGMENTS_DIR, WORKING_DIR, MUSIC_DIR]
 
 
 def ensure_directories():

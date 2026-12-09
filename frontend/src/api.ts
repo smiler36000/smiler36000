@@ -236,7 +236,7 @@ export interface StorageInfo {
   drive: { path: string; free_bytes: number; total_bytes: number }
 }
 
-export type CaptionStyle = "clean" | "highlight" | "pop" | "boxed" | "bold" | "minimal"
+export type CaptionStyle = "clean" | "highlight" | "pop" | "boxed" | "bold" | "minimal" | "karaoke" | "podcast"
 
 export interface CaptionOptions {
   style: CaptionStyle
@@ -250,6 +250,10 @@ export interface CaptionOptions {
   speaker_colors?: boolean
   /** a font shipped with Windows; null = the style's own font */
   font?: string | null
+  /** semi-transparent box behind the text (any style) */
+  box_background?: boolean
+  /** outline thickness; auto = the style's own */
+  outline?: "auto" | "none" | "thin" | "thick"
 }
 
 export interface CaptionWord {
@@ -302,7 +306,7 @@ export interface TightenStats {
   audio_checked: boolean
 }
 
-export type ReframeMode = "auto" | "center" | "follow" | "split"
+export type ReframeMode = "auto" | "center" | "follow" | "split" | "manual"
 
 export interface ReframeInfo {
   requested: ReframeMode
@@ -457,6 +461,264 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 })
 
+// ---------------------------------------------------------------- Creator Studio
+
+export type ThumbStyle = "bold" | "clean" | "educational" | "podcast" | "entertainment" | "reaction"
+export type PackagePreset = "shorts" | "standard" | "square"
+
+export interface StudioOptions {
+  thumbnail_styles: Record<ThumbStyle, string>
+  thumbnail_fonts: string[]
+  thumbnail_size: [number, number]
+  presets: Record<PackagePreset, { label: string; aspect: AspectRatio; size: [number, number] }>
+  caption_styles: Record<string, string>
+  framing_modes: ReframeMode[]
+  publishing: { available: boolean; note: string }
+}
+
+export interface StudioAnalysis {
+  analysis: {
+    main_topic: string
+    key_message: string
+    best_hook: string
+    keywords: string[]
+    categories: string[]
+    suggested_audience: string[]
+    note: string
+  }
+  titles_shorts: string[]
+  titles_long: string[]
+  thumbnail_texts: string[]
+  description: string
+  tags: string[]
+  hashtags: string[]
+  search_phrases: string[]
+  generated_at: string
+}
+
+export interface StudioSelection {
+  title_shorts?: string
+  title_long?: string
+  description?: string
+  tags?: string[]
+  hashtags?: string[]
+  thumbnail_text?: string
+  edited_at?: string
+}
+
+export interface YouTubePackage {
+  id: number
+  clip_id: number
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled"
+  progress: number
+  message: string | null
+  preset: PackagePreset
+  folder: string | null
+  files: Record<string, number>
+  folder_exists: boolean
+  created_at: string | null
+  completed_at: string | null
+}
+
+export interface StudioState {
+  clip: { id: number; project_id: number; title: string | null; start: number; end: number; duration: number; score: number }
+  studio: { generated?: StudioAnalysis; selected?: StudioSelection }
+  thumbnail_spec: ThumbSpec | null
+  reframe_x: number | null
+  source: { url?: string; title?: string | null; type?: string | null }
+  latest_package: YouTubePackage | null
+}
+
+export interface ThumbLayer {
+  type: "text" | "rect" | "ellipse" | "arrow" | "image"
+  [key: string]: any
+}
+
+export interface ThumbSpec {
+  version: number
+  style: ThumbStyle
+  format: "jpg" | "png"
+  background: {
+    type: "frame" | "upload"
+    frame: string | null
+    time: number | null
+    upload: string | null
+    zoom: number
+    focus_x: number
+    focus_y: number
+    brightness: number
+    contrast: number
+    saturation: number
+  }
+  overlay: { type: string; strength: number; color: string }
+  border: { width: number; color: string }
+  layers: ThumbLayer[]
+}
+
+export interface StudioFrame {
+  time: number
+  rel_time: number
+  file: string
+  url: string
+  score: number
+  sharpness: number
+  brightness: number
+  faces: { x: number; y: number; w: number; h: number }[]
+  best?: boolean
+}
+
+export interface FramingInfo {
+  src: [number, number]
+  reframe_x: number | null
+  crop_fraction: Record<PackagePreset, number>
+  frame_url: string
+}
+
+export interface PackageOptions {
+  preset: PackagePreset
+  burn_captions?: boolean
+  captions?: Partial<CaptionOptions>
+  reframe?: ReframeMode
+  normalize_audio?: boolean
+  quality?: Quality
+  thumbnail_style?: ThumbStyle
+}
+
+/** Render a thumbnail spec; returns an object URL + readability warnings. */
+async function thumbRequest(path: string, body: unknown): Promise<{ blob: Blob; warnings: string[]; savedTo: string | null }> {
+  let res: Response
+  try {
+    res = await fetch(path, json("POST", body))
+  } catch {
+    throw new ApiError(0, "Cannot reach the ClipPilot backend. Is it running on port 8000?")
+  }
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`
+    try {
+      const d = await res.json()
+      if (typeof d.detail === "string") msg = d.detail
+    } catch {
+      /* ignore */
+    }
+    throw new ApiError(res.status, msg)
+  }
+  let warnings: string[] = []
+  try {
+    warnings = JSON.parse(res.headers.get("X-Thumbnail-Warnings") || "[]")
+  } catch {
+    /* ignore */
+  }
+  return { blob: await res.blob(), warnings, savedTo: res.headers.get("X-Saved-To") }
+}
+
+// ---------------------------------------------------------------- AI Editing Assistant
+
+export type ProcessingMode = "fast" | "balanced" | "high"
+
+export interface AssistantAction {
+  action: string
+  status: "done" | "queued" | "failed" | "info" | "needs_input"
+  summary: string
+  clips: number[]
+  refs: { exports?: number[]; tasks?: number[]; jobs?: number[]; packages?: number[]; imports?: number[]; group?: string }
+}
+
+export interface AssistantMessage {
+  id: number
+  role: "user" | "assistant"
+  text: string
+  actions: AssistantAction[]
+  created_at: string | null
+}
+
+export interface AssistantSession {
+  id: number
+  project_id: number | null
+  project_title: string | null
+  mode: ProcessingMode
+  active_clip_id: number | null
+  pending: { type: string; title?: string } | null
+  music: { upload: string; name: string; duration: number | null } | null
+  import_id: number | null
+  messages?: AssistantMessage[]
+}
+
+export interface AssistantClipExport {
+  export_id: number
+  status: string
+  progress: number
+  message: string | null
+  file_ok: boolean
+  file_name: string | null
+  size: number | null
+  render_seconds: number | null
+  url: string | null
+}
+
+export interface AssistantClip {
+  id: number
+  rank: number
+  title: string | null
+  start: number
+  end: number
+  duration: number
+  score: number
+  status: string
+  video_id: number
+  plan: Record<string, any>
+  plan_text: string
+  captions: Partial<CaptionOptions>
+  reframe_x: number | null
+  export: AssistantClipExport | null
+  thumbnail_url: string | null
+  preview_thumb: string
+}
+
+export interface ProcessingTimings {
+  stages?: Record<string, number>
+  total_seconds?: number
+  peak_memory_mb?: number | null
+  start_memory_mb?: number | null
+  peak_temp_mb?: number
+  memory_note?: string
+  processing_mode?: string
+  beam_size?: number
+  whisper_model?: string
+  requested_clips?: number
+  found_clips?: number
+  transcript_reused?: boolean
+  selection_notes?: string[]
+}
+
+export interface AssistantActivity {
+  project_id: number | null
+  project_title?: string | null
+  mode: ProcessingMode
+  videos?: { id: number; duration: number; stream_url: string }[]
+  clips: AssistantClip[]
+  jobs: { id: number; status: string; progress: number; message: string | null; timings: ProcessingTimings | null; options: Record<string, any> | null }[]
+  tasks: { id: number; kind: string; status: string; progress: number; message: string | null; result: any }[]
+  packages: { id: number; clip_id: number; status: string; progress: number; message: string | null }[]
+  import: { id: number; status: string; progress: number; message: string | null; project_id: number | null } | null
+}
+
+export interface AssistantHistoryItem {
+  group_id: string
+  label: string
+  clips: number[]
+  undone: boolean
+  created_at: string | null
+}
+
+export interface AssistantCapabilities {
+  interpreter: string
+  modes: Record<ProcessingMode, { label: string; note: string }>
+  presets: Record<string, string>
+  help: string
+  examples: string[]
+  not_available: string[]
+}
+
 export const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 export const api = {
@@ -506,11 +768,22 @@ export const api = {
   /** Only called when the user presses "Start AI Analysis". */
   startProcessing: (
     projectId: number,
-    opts: { retranscribe?: boolean; length_preset?: LengthPreset | null; detect_speakers?: boolean; num_speakers?: number | null } = {},
+    opts: {
+      retranscribe?: boolean; length_preset?: LengthPreset | null; detect_speakers?: boolean; num_speakers?: number | null
+      clip_count?: number | null; keep_existing?: boolean; processing_mode?: ProcessingMode | null
+    } = {},
   ) =>
     request<JobStatus>(
       `/api/process/${projectId}`,
-      json("POST", { retranscribe: !!opts.retranscribe, length_preset: opts.length_preset ?? null }),
+      json("POST", {
+        retranscribe: !!opts.retranscribe,
+        length_preset: opts.length_preset ?? null,
+        detect_speakers: opts.detect_speakers ?? null,
+        num_speakers: opts.num_speakers ?? null,
+        clip_count: opts.clip_count ?? null,
+        keep_existing: !!opts.keep_existing,
+        processing_mode: opts.processing_mode ?? null,
+      }),
     ),
   jobStatus: (jobId: number) => request<JobStatus>(`/api/process/${jobId}/status`),
   cancelJob: (jobId: number) => request<{ message: string }>(`/api/process/${jobId}/cancel`, { method: "POST" }),
@@ -611,6 +884,61 @@ export const api = {
 
   getSettings: () => request<Settings>("/api/settings"),
   saveSettings: (changes: Partial<Settings>) => request<Settings>("/api/settings", json("PUT", changes)),
+
+  // Creator Studio (all local; nothing is published)
+  studioOptions: () => request<StudioOptions>("/api/studio/options"),
+  studioState: (clipId: number) => request<StudioState>(`/api/studio/clips/${clipId}`),
+  studioAnalyse: (clipId: number) => request<StudioState>(`/api/studio/clips/${clipId}/analyse`, { method: "POST" }),
+  studioSaveSeo: (clipId: number, sel: StudioSelection & { apply_title?: boolean }) =>
+    request<StudioState>(`/api/studio/clips/${clipId}/seo`, json("PUT", sel)),
+  studioFrames: (clipId: number) => request<{ frames: StudioFrame[] }>(`/api/studio/clips/${clipId}/frames`),
+  studioFrameAt: (clipId: number, t: number) => request<StudioFrame>(`/api/studio/clips/${clipId}/frames?t=${t.toFixed(2)}`, { method: "POST" }),
+  studioAutoThumb: (clipId: number, style: ThumbStyle, opts: { text?: string; frame?: string } = {}) =>
+    request<{ spec: ThumbSpec }>(`/api/studio/clips/${clipId}/thumbnail/auto`, json("POST", { style, ...opts })),
+  studioThumbPreview: (clipId: number, spec: ThumbSpec) => thumbRequest(`/api/studio/clips/${clipId}/thumbnail/preview`, { spec }),
+  studioThumbExport: (clipId: number, spec: ThumbSpec, format: "jpg" | "png") =>
+    thumbRequest(`/api/studio/clips/${clipId}/thumbnail/export`, { spec, format }),
+  studioSaveThumb: (clipId: number, spec: ThumbSpec) =>
+    request<{ saved: boolean }>(`/api/studio/clips/${clipId}/thumbnail`, json("PUT", { spec, format: spec.format })),
+  studioUpload: (file: File) => {
+    const fd = new FormData()
+    fd.append("file", file)
+    return request<{ id: string; url: string }>("/api/studio/uploads", { method: "POST", body: fd })
+  },
+  studioUploadUrl: (id: string) => `/api/studio/uploads/${id}`,
+  studioFraming: (clipId: number) => request<FramingInfo>(`/api/studio/clips/${clipId}/framing`),
+  studioSaveFraming: (clipId: number, reframe_x: number | null) =>
+    request<{ reframe_x: number | null }>(`/api/studio/clips/${clipId}/framing`, json("PUT", { reframe_x })),
+  studioPackage: (clipId: number, opts: PackageOptions) =>
+    request<YouTubePackage>(`/api/studio/clips/${clipId}/package`, json("POST", opts)),
+  studioPackages: (clipId: number) => request<{ packages: YouTubePackage[] }>(`/api/studio/clips/${clipId}/packages`),
+  studioPackageStatus: (id: number) => request<YouTubePackage>(`/api/studio/packages/${id}`),
+  studioCancelPackage: (id: number) => request<{ cancelling: boolean }>(`/api/studio/packages/${id}/cancel`, { method: "POST" }),
+  studioOpenPackage: (id: number) => request<{ opened: boolean }>(`/api/studio/packages/${id}/open`, { method: "POST" }),
+  studioPackageZipUrl: (id: number) => `/api/studio/packages/${id}/zip`,
+  studioPackageFileUrl: (id: number, name: string, download = false) =>
+    `/api/studio/packages/${id}/files/${encodeURIComponent(name)}${download ? "?download=true" : ""}`,
+
+  // ---- AI Editing Assistant
+  assistantCapabilities: () => request<AssistantCapabilities>("/api/assistant/capabilities"),
+  assistantFind: (projectId: number) => request<AssistantSession | null>(`/api/assistant/sessions?project_id=${projectId}`),
+  assistantCreate: (projectId: number | null) => request<AssistantSession>("/api/assistant/sessions", json("POST", { project_id: projectId })),
+  assistantSession: (id: number) => request<AssistantSession>(`/api/assistant/sessions/${id}`),
+  assistantUpdate: (id: number, body: { project_id?: number; active_clip_id?: number; mode?: ProcessingMode }) =>
+    request<AssistantSession>(`/api/assistant/sessions/${id}`, json("PUT", body)),
+  assistantSend: (id: number, text: string, active_clip_id: number | null) =>
+    request<{ message: AssistantMessage; session: AssistantSession }>(`/api/assistant/sessions/${id}/messages`, json("POST", { text, active_clip_id })),
+  assistantActivity: (id: number) => request<AssistantActivity>(`/api/assistant/sessions/${id}/activity`),
+  assistantHistory: (id: number) => request<AssistantHistoryItem[]>(`/api/assistant/sessions/${id}/history`),
+  assistantUndo: (id: number) => request<{ message: AssistantMessage }>(`/api/assistant/sessions/${id}/undo`, { method: "POST" }),
+  assistantRestore: (id: number, n: number) => request<{ message: AssistantMessage }>(`/api/assistant/sessions/${id}/restore/${n}`, { method: "POST" }),
+  assistantUploadMusic: (id: number, file: File) => {
+    const fd = new FormData()
+    fd.append("file", file)
+    return request<{ upload: string; name: string; duration: number | null }>(`/api/assistant/sessions/${id}/music`, { method: "POST", body: fd })
+  },
+  assistantRemoveMusic: (id: number) => request<{ ok: boolean }>(`/api/assistant/sessions/${id}/music`, { method: "DELETE" }),
+  retryExport: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/retry`, { method: "POST" }),
 }
 
 /** Poll `fn` every `ms` until `done` returns true. Returns a stop function. */

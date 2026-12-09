@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { Sparkles, X, Clock, Film, AlertCircle, Info, ImageOff, Link2, HardDrive } from "lucide-react"
 import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, SkeletonText, Toggle, PageHeader } from "../components/ui"
-import { api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo, type LengthPreset } from "../api"
+import { type ProcessingMode, api, errorMessage, formatTime, formatBytes, type AnalysisPreview, type AnalysisPreviewVideo, type LengthPreset } from "../api"
 
 /** "about 40 s", "about 3 min" */
 const approx = (s: number) => (s < 90 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60)} min`)
@@ -58,6 +58,9 @@ export const AnalysisConfirm = () => {
   const [detectSpeakers, setDetectSpeakers] = useState<boolean | null>(null)
   const [numSpeakers, setNumSpeakers] = useState<number | null>(null)
   const [starting, setStarting] = useState(false)
+  const [clipCount, setClipCount] = useState<number | null>(null)
+  const [keepExisting, setKeepExisting] = useState(false)
+  const [mode, setMode] = useState<ProcessingMode | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -80,6 +83,9 @@ export const AnalysisConfirm = () => {
         length_preset: lengthPreset,
         detect_speakers: !!data?.speakers.available && (detectSpeakers ?? data.speakers.default_on),
         num_speakers: numSpeakers,
+        clip_count: clipCount,
+        keep_existing: keepExisting,
+        processing_mode: mode,
       })
       navigate(`/clip-finder?project=${projectId}`)
     } catch (e) {
@@ -206,7 +212,8 @@ export const AnalysisConfirm = () => {
                   </li>
                 )}
                 <li>
-                  Finds up to {data.settings.max_clips} clips of {data.settings.min_clip_duration}–{data.settings.max_clip_duration} s.
+                  Finds up to {clipCount ?? data.settings.max_clips} clips of {data.settings.min_clip_duration}–{data.settings.max_clip_duration} s.
+                  Fewer are returned when the video doesn't have that many strong, separate moments (no padding with weak clips).
                 </li>
                 {data.existing_clips.total > 0 && (
                   <li>
@@ -215,6 +222,44 @@ export const AnalysisConfirm = () => {
                   </li>
                 )}
               </ul>
+
+              <div className="mt-4 grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">How many clips</label>
+                  <div className="flex flex-wrap gap-2">
+                    {[null, 5, 10, 15, 20, 30].map((n) => (
+                      <button key={n ?? "default"} type="button" disabled={starting} onClick={() => setClipCount(n)}
+                        className={"px-3 py-1.5 rounded-lg text-xs border " + (clipCount === n ? "bg-purple-600/20 border-purple-500 text-white" : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500")}>
+                        {n == null ? `Settings (${data.settings.max_clips})` : n}
+                      </button>
+                    ))}
+                    <input type="number" min={1} max={50} placeholder="other" disabled={starting}
+                      className="w-20 px-2 py-1.5 rounded-lg text-xs bg-slate-800 border border-slate-700 text-slate-200"
+                      value={clipCount != null && ![5, 10, 15, 20, 30].includes(clipCount) ? clipCount : ""}
+                      onChange={(e) => { const v = parseInt(e.target.value); setClipCount(Number.isFinite(v) ? Math.max(1, Math.min(50, v)) : null) }} />
+                  </div>
+                  {data.existing_clips.total > 0 && (
+                    <label className="flex items-center gap-2 mt-2 text-xs text-slate-300">
+                      <input type="checkbox" checked={keepExisting} disabled={starting} onChange={(e) => setKeepExisting(e.target.checked)} />
+                      Keep all {data.existing_clips.total} current clips and find additional ones
+                    </label>
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Speed</label>
+                  <div className="flex flex-wrap gap-2">
+                    {([[null, "Settings"], ["fast", "Fast"], ["balanced", "Balanced"], ["high", "High quality"]] as const).map(([k, label]) => (
+                      <button key={k ?? "default"} type="button" disabled={starting} onClick={() => setMode(k)}
+                        className={"px-3 py-1.5 rounded-lg text-xs border " + (mode === k ? "bg-purple-600/20 border-purple-500 text-white" : "bg-slate-800 border-slate-700 text-slate-300 hover:border-slate-500")}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {mode === "fast" ? "Fastest transcription (beam 1); renders at 720p." : mode === "high" ? "Most careful transcription (beam 5); slower." : "Beam 2 transcription; renders at 1080p."}
+                  </p>
+                </div>
+              </div>
 
               <div className="mt-4">
                 <label className="block text-xs text-slate-400 mb-1">Clip length</label>

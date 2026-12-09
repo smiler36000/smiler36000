@@ -193,6 +193,22 @@ export const BatchExport = ({ clips, projectNames, onFinished }: { clips: Clip[]
                 <span className={"text-xs " + (i.status === "failed" ? "text-red-400" : "text-slate-500")} title={i.message ?? ""}>
                   {i.status === "completed" ? "Done" : i.status === "processing" ? "Rendering…" : i.status === "pending" ? "Waiting" : i.status === "failed" ? "Failed" : "Cancelled"}
                 </span>
+                {(i.status === "failed" || i.status === "cancelled") && (
+                  <button
+                    type="button"
+                    className="text-xs text-purple-300 hover:text-purple-200"
+                    onClick={async () => {
+                      try {
+                        const r = await api.retryExport(i.export_id)
+                        setItems((cur) => cur.map((x) => (x.export_id === i.export_id ? { ...x, ...r, clip_title: i.clip_title } : x)))
+                      } catch (e) {
+                        setError(errorMessage(e))
+                      }
+                    }}
+                  >
+                    Retry
+                  </button>
+                )}
               </div>
             ))}
           </div>

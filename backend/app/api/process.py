@@ -33,6 +33,12 @@ class StartRequest(BaseModel):
     # Speaker detection (experimental): None = use Settings
     detect_speakers: Optional[bool] = None
     num_speakers: Optional[int] = Field(None, ge=1, le=8)       # None = detect automatically
+    # How many clips to look for (None = Settings.max_clips). Fewer are
+    # returned when the video doesn't have that many good, distinct moments.
+    clip_count: Optional[int] = Field(None, ge=1, le=50)
+    # Keep every existing clip and look for additional ones
+    keep_existing: bool = False
+    processing_mode: Optional[Literal["fast", "balanced", "high"]] = None
 
 router = APIRouter(tags=["process"])
 
@@ -183,6 +189,14 @@ def start_processing(project_id: int, body: Optional[StartRequest] = None, db: S
         opts["detect_speakers"] = body.detect_speakers
     if body is not None and body.num_speakers:
         opts["num_speakers"] = body.num_speakers
+    if body is not None and body.clip_count:
+        opts["clip_count"] = body.clip_count
+    if body is not None and body.keep_existing:
+        opts["keep_existing"] = True
+    if body is not None and body.processing_mode:
+        opts["processing_mode"] = body.processing_mode
+    job.options = {k: v for k, v in opts.items() if k != "durations"} or None
+    db.commit()
     if opts:
         process_options[job.id] = opts
     job_manager.submit("process", job.id)

@@ -470,8 +470,14 @@ def render_clip(
     resolution: str = "1080",
     fps_out: int = 30,
     brand: Optional[dict] = None,
+    music: Optional[dict] = None,
+    fades: bool = False,
 ) -> str:
     """Frame-accurate render of [start, end].
+
+    music = {"path": audio file, "volume": 0.05-0.5} mixes a looping music
+    bed under the speech (user-supplied files only); fades adds a short fade
+    in/out of picture and sound.
 
     Optional steps, in order: keep only `segments` (pause/filler removal,
     clip-relative seconds), crop (centre / follow a face / two-person split),
@@ -533,6 +539,9 @@ def render_clip(
         next_idx += 1
 
     pix = "yuv420p" if enc in ("libx264", "mpeg4") else "nv12"
+    if fades and main_len > 1.0:
+        graph_parts.append(f"{label}fade=t=in:st=0:d=0.3,fade=t=out:st={max(0.0, main_len - 0.35):.3f}:d=0.35[faded]")
+        label = "[faded]"
     main_audio = None   # filter label of the finished main audio, if any
     if has_audio:
         if normalize_audio:
@@ -543,10 +552,24 @@ def render_clip(
             main_audio = "[a]"
         else:
             main_audio = a_label
+        fmt = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
+        if music and music.get("path") and os.path.isfile(music["path"]):
+            idx = next_idx
+            next_idx += 1
+            extra_inputs += ["-stream_loop", "-1", "-i", os.path.abspath(music["path"])]
+            vol = max(0.02, min(0.6, float(music.get("volume", 0.15))))
+            graph_parts.append(f"[{idx}:a]volume={vol:.3f},{fmt}[mus]")
+            graph_parts.append(f"{main_audio}{fmt}[mainfmt]")
+            graph_parts.append("[mainfmt][mus]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mixed]")
+            main_audio = "[mixed]"
+        if fades and main_len > 1.0:
+            graph_parts.append(f"{main_audio}afade=t=in:st=0:d=0.3,"
+                               f"afade=t=out:st={max(0.0, main_len - 0.35):.3f}:d=0.35[afaded]")
+            main_audio = "[afaded]"
 
     if not bumpers:
         graph_parts.append(f"{label}fps={fps_out},format={pix}[v]")
-        if main_audio == "[a]" or main_audio == "[ca]":
+        if main_audio and main_audio != "[0:a]":
             audio_map = ["-map", main_audio]
         elif main_audio:
             audio_map = ["-map", "0:a:0"]
@@ -620,6 +643,20 @@ def render_clip(
     return output_path
 
 
+def _music_input(music: Optional[dict]) -> Optional[dict]:
+    """{"upload": id, "volume"} -> {"path", "volume"}; only files the user added."""
+    if not music or not music.get("upload"):
+        return None
+    from app.config import MUSIC_DIR
+    name = str(music["upload"])
+    if not all(c.isalnum() or c in "._-" for c in name) or ".." in name:
+        raise ValueError("Invalid music file id")
+    path = MUSIC_DIR / name
+    if not path.is_file():
+        raise FileNotFoundError("The background music file is no longer available; add it again.")
+    return {"path": str(path), "volume": music.get("volume", 0.15)}
+
+
 def _safe_name(text: str, limit: int = 50) -> str:
     keep = "".join(c if c.isalnum() or c in " -_" else " " for c in (text or ""))
     return "_".join(keep.split())[:limit] or "clip"
@@ -638,8 +675,13 @@ def export_clip(
     resolution: str = "1080",
     fps: int = 30,
     brand_kit_id: Optional[str] = None,
+    output_path: Optional[str] = None,
+    save_vtt: bool = False,
+    save_txt: bool = True,
+    music: Optional[dict] = None,
+    fades: bool = False,
 ) -> str:
-    """Render a clip from the database into EXPORTS_DIR. Returns the path.
+    """Render a clip from the database into EXPORTS_DIR (or output_path). Returns the path.
 
     resolution "1080"/"720"; fps 30/60 (60 only if the source has ~50+ fps);
     brand_kit_id adds that kit's logo, intro/outro and caption colours.
@@ -648,7 +690,7 @@ def export_clip(
     styled with caption_options (merged over the clip's / default settings).
     A matching .srt caption file is saved next to the MP4 when save_srt."""
     from app.services.captions import caption_options_for, caption_words_for
-    from app.services.video.subtitles import caption_cues, to_srt
+    from app.services.video.subtitles import caption_cues, to_srt, to_vtt
 
     db = SessionLocal()
     try:
@@ -702,7 +744,7 @@ def export_clip(
         EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         variant = ("_720p" if str(resolution) == "720" else "") + ("_60fps" if fps_out == 60 else "")
         name = f"clip_{clip.id}_{_safe_name(clip.title)}_{aspect.replace(':', 'x')}{variant}.mp4"
-        output_path = str(EXPORTS_DIR / name)
+        output_path = output_path or str(EXPORTS_DIR / name)
         from app.services.reframing import plan as plan_reframe
 
         reframe, _info = plan_reframe(db, clip, video, aspect, reframe_mode)
@@ -711,10 +753,11 @@ def export_clip(
         render_clip(src.path, src.local(clip.start_time), src.local(clip.end_time), output_path,
                     aspect=aspect, quality=quality, ass_text=ass_text, work_dir=str(TEMP_DIR),
                     reframe=reframe, segments=keep, normalize_audio=normalize_audio,
-                    resolution=resolution, fps_out=fps_out, brand=brand_store.render_options(kit))
+                    resolution=resolution, fps_out=fps_out, brand=brand_store.render_options(kit),
+                    music=_music_input(music), fades=fades)
 
         meta = clip.social_metadata or {}
-        if meta.get("description") or meta.get("hashtags"):
+        if save_txt and (meta.get("description") or meta.get("hashtags")):
             txt_path = os.path.splitext(output_path)[0] + ".txt"
             tmp_txt = _temp_output(txt_path)
             with open(tmp_txt, "w", encoding="utf-8") as f:
@@ -725,14 +768,15 @@ def export_clip(
                     f.write(" ".join(meta["hashtags"]) + "\n")
             _finish_output(tmp_txt, txt_path)
 
-        if save_srt:
-            cues = caption_cues(out_words, 0.0, out_len)
-            if cues:
-                srt_path = os.path.splitext(output_path)[0] + ".srt"
-                tmp = _temp_output(srt_path)
+        # Caption files use the exported timeline (after any pause removal)
+        cues = caption_cues(out_words, 0.0, out_len) if (save_srt or save_vtt) else []
+        for wanted, ext, fn in ((save_srt, ".srt", to_srt), (save_vtt, ".vtt", to_vtt)):
+            if wanted and cues:
+                cap_path = os.path.splitext(output_path)[0] + ext
+                tmp = _temp_output(cap_path)
                 with open(tmp, "w", encoding="utf-8") as f:
-                    f.write(to_srt(cues))
-                _finish_output(tmp, srt_path)
+                    f.write(fn(cues))
+                _finish_output(tmp, cap_path)
         return output_path
     finally:
         db.close()

@@ -11,6 +11,8 @@ const STYLE_HINTS: Record<CaptionStyle, string> = {
   boxed: "Text on a dark box",
   bold: "Big upper-case impact",
   minimal: "Small, subtle",
+  karaoke: "Words fill as they're spoken",
+  podcast: "Longer lines on a dark bar",
 }
 const ACCENTS = ["#FFD400", "#22C55E", "#22D3EE", "#F472B6", "#FB923C", "#FFFFFF"]
 
@@ -216,6 +218,21 @@ export const CaptionsPanel = ({
                 <input type="color" value={options.text_color} onChange={(e) => set("text_color", e.target.value.toUpperCase())} className="w-10 h-9 rounded-lg bg-transparent border border-white/10 cursor-pointer" />
                 <span className="text-xs text-slate-400 font-mono">{options.text_color}</span>
               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 mt-4">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Outline</label>
+              <select value={options.outline ?? "auto"} onChange={(e) => set("outline", e.target.value as CaptionOptions["outline"])} className={select}>
+                <option value="auto">Style default</option>
+                <option value="none">None</option>
+                <option value="thin">Thin</option>
+                <option value="thick">Thick</option>
+              </select>
+            </div>
+            <div className="flex items-end">
+              <Toggle label="Background box" checked={!!options.box_background || options.style === "boxed" || options.style === "podcast"} onChange={(v) => set("box_background", v)} disabled={options.style === "boxed" || options.style === "podcast"} />
             </div>
           </div>
 
