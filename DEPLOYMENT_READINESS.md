@@ -35,6 +35,8 @@ Sources: [Oracle Always Free resources](https://docs.oracle.com/en-us/iaas/Conte
 
 ## 3. Recommended architecture (GH₵0/month)
 
+> **Updated in Phase C/D:** the VM now serves the web pages itself at `https://<IP-with-dashes>.sslip.io` (one address, so sign-in cookies work in every browser). Pages + a separate API address is cross-site and breaks sign-in where third-party cookies are blocked; it remains an option with your own domain (`app.` + `api.`). See `LINUX_AND_FRONTEND.md` §3 and `DEPLOY_GUIDE.md`. The diagram below is the original plan.
+
 ```
 Browser ── https://clippilot.pages.dev ──> Cloudflare Pages (React build, free)
    │
@@ -116,7 +118,7 @@ Gap 1 is the largest change and the riskiest. It touches almost every API file, 
 | **A** ✅ | **Done 2026-12-09** (branch `feature/accounts`, see `ACCOUNTS.md`): accounts, sessions, invite-only sign-up, admin CLI and page, per-user data on all 13 tables, per-user brand kits, admin-only server settings; 195 unit tests + live two-user test pass; desktop mode unchanged | This PC | No |
 | **B** ✅ | **Done 2026-12-10** (branch `feature/phase-b-queue-quotas`, see `QUEUE_AND_LIMITS.md`): persistent fair job queue with retries, resume after restart, CPU/RAM-aware workers; .zip as a background job; upload, storage, daily-minutes, queue and request-rate limits; usage panel; "server unavailable" banner. 222 unit tests + live limits and isolation tests pass; desktop mode unchanged | This PC | No |
 | **C** ✅ | **Done 2026-12-10** (branch `feature/phase-c-linux`, see `LINUX_AND_FRONTEND.md`): bundled free OFL fonts with stand-ins for Windows fonts (thumbnails + captions), FFmpeg/Deno/llama-server found on Linux, Linux memory meter, open-folder desktop-only, `VITE_API_BASE` + `_redirects` + CORS limited to allowed origins, per-user preferences with admin-only server settings. 239 unit tests + live isolation and limits tests pass; desktop mode unchanged | This PC | No |
-| **D** | Production config: systemd, Caddy, env-file template, backup/restore scripts, deploy script, beginner step-by-step guide | Files in the repo | No |
+| **D** ✅ | **Done 2026-12-10** (branch `feature/phase-d-production`, see `DEPLOY_GUIDE.md` and `deploy/`): install script, hardened systemd service, Caddy HTTPS config, root-only settings file template, nightly backup with restore test (+ optional rclone off-server copy), restore and self-rolling-back update scripts, account wrapper, log limits, firewall and automatic security updates; YouTube link import admin-only on servers (`CLIPPILOT_URL_IMPORT`). 248 unit tests + live isolation test pass; scripts syntax-checked but **not yet run on Linux** (Phase E) | Files in the repo | No |
 | **E** | Production-like test on Linux: install Ubuntu in WSL2 **on D:** (a free ~1 GB download, needs your OK), run the full test suite plus multi-user, quota and abuse tests with production settings | This PC | No |
 | **F** | You create the Oracle and Cloudflare accounts (I can't do sign-ups or card details). Then I guide or script the VM setup and you run the final test on the real ARM server | Oracle + Cloudflare | **Yes, only with your go-ahead** |
 

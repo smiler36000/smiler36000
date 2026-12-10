@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from app.database import UrlImport, get_db
 from app.services.retrieval import inspect_source, prepare_import, provider_catalog
 from app.services.retrieval.base import ProviderUnavailable, RetrievalError
+from app.services.url_policy import UrlImportBlocked, check_url_import, url_import_status
 from app.utils.job_manager import import_manager
 
 router = APIRouter(tags=["sources"])
@@ -57,18 +58,25 @@ def import_to_dict(i: UrlImport) -> dict:
     }
 
 
+def _url_import_allowed():
+    try:
+        check_url_import()
+    except UrlImportBlocked as e:
+        raise HTTPException(status_code=403, detail=str(e))
+
+
 @router.get("/providers")
 def list_sources():
-    return {"providers": provider_catalog()}
+    return {"providers": provider_catalog(), "url_import": url_import_status()}
 
 
-@router.post("/url/check")
+@router.post("/url/check", dependencies=[Depends(_url_import_allowed)])
 async def check_url(body: UrlRequest):
     """Validate a YouTube link and report whether the video can be retrieved. No download."""
     return await run_in_threadpool(inspect_source, body.url, body.lookup)
 
 
-@router.post("/youtube/validate")
+@router.post("/youtube/validate", dependencies=[Depends(_url_import_allowed)])
 async def validate_youtube(body: ValidateRequest):
     data = await run_in_threadpool(inspect_source, body.url, body.lookup)
     yt = data.get("youtube") or {}
@@ -87,7 +95,7 @@ async def validate_youtube(body: ValidateRequest):
     }
 
 
-@router.post("/url/import")
+@router.post("/url/import", dependencies=[Depends(_url_import_allowed)])
 def start_url_import(body: UrlRequest, db: Session = Depends(get_db)):
     try:
         info = prepare_import(body.url, permission_confirmed=bool(body.permission_confirmed))

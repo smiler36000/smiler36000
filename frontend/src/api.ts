@@ -988,6 +988,8 @@ export const api = {
   clipThumbUrl: (clip: { id: number; start_time: number }) => apiUrl(`/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`),
 
   /** Validates a YouTube link against ClipPilot's rules. Downloads nothing. */
+  urlImportPolicy: () =>
+    request<{ url_import?: { allowed: boolean; message: string | null } }>("/api/sources/providers").then((r) => r.url_import ?? { allowed: true, message: null }),
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
 
   /** Validates a YouTube link and reads its public details with yt-dlp. Never downloads media. */

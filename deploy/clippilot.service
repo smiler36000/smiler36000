@@ -1,0 +1,60 @@
+# ClipPilot AI web app + job workers (one process: the job queue runs inside it).
+# Installed by install.sh to /etc/systemd/system/clippilot.service.
+#   sudo systemctl status clippilot     - is it running?
+#   sudo journalctl -u clippilot -f     - live log
+#   sudo systemctl restart clippilot    - after changing /etc/clippilot/clippilot.env
+
+[Unit]
+Description=ClipPilot AI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=clippilot
+Group=clippilot
+WorkingDirectory=/opt/clippilot/backend
+EnvironmentFile=/etc/clippilot/clippilot.env
+Environment=PYTHONUNBUFFERED=1
+Environment=HOME=/srv/clippilot/data/home
+Environment=XDG_CACHE_HOME=/srv/clippilot/data/cache/xdg
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# Exactly one worker process: the job queue and its limits live in this process.
+# --proxy-headers: Caddy on the same machine passes the real client address and HTTPS.
+ExecStart=/opt/clippilot/backend/venv/bin/python -m uvicorn app.main:app \
+    --host 127.0.0.1 --port 8000 --workers 1 \
+    --proxy-headers --forwarded-allow-ips 127.0.0.1 \
+    --no-server-header
+Restart=on-failure
+RestartSec=5
+# Running jobs are interrupted on stop and resumed on the next start.
+TimeoutStopSec=60
+KillMode=mixed
+
+# Leave room for the system and Caddy on a 12 GB VM.
+MemoryMax=10G
+# Nice to the SSH session when FFmpeg/Whisper use every core.
+Nice=5
+
+# ---- hardening: the app can only write to its data folder
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/srv/clippilot/data
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
