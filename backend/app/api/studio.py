@@ -364,7 +364,9 @@ def package_file(package_id: int, name: str, download: bool = False, db: Session
 
 @router.get("/packages/{package_id}/zip")
 def package_zip(package_id: int, db: Session = Depends(get_db)):
-    """The whole folder as one .zip (built in ClipPilotData/temp, deleted after sending)."""
+    """The whole folder as one .zip (built in ClipPilotData/temp, deleted after sending). Desktop mode only."""
+    from app.api.gallery import server_mode_zip_refused
+    server_mode_zip_refused()
     p = _package(db, package_id)
     if p.status != "completed" or not p.folder or not os.path.isdir(p.folder):
         raise HTTPException(status_code=409, detail="The package isn't ready.")

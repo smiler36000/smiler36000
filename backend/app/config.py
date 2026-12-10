@@ -211,3 +211,31 @@ ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("CLIPPILOT_ALLO
 # Session cookie: "auto" = Secure when the request arrived over HTTPS
 COOKIE_SECURE = os.environ.get("CLIPPILOT_COOKIE_SECURE", "auto").strip().lower()
 COOKIE_SAMESITE = os.environ.get("CLIPPILOT_COOKIE_SAMESITE", "lax").strip().lower()
+
+
+# ---------------------------------------------------------------- limits (Phase B)
+# Server mode only. Desktop mode keeps the old behaviour: no quotas, one
+# job at a time, and jobs interrupted by a restart are marked failed.
+def _env_num(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    try:
+        return float(raw) if raw else default
+    except ValueError:
+        return default
+
+
+LIMITS_ENABLED = AUTH_ENABLED and os.environ.get("CLIPPILOT_LIMITS", "on").strip().lower() not in ("off", "0", "false", "no")
+MAX_UPLOAD_MB = _env_num("CLIPPILOT_MAX_UPLOAD_MB", 500)                 # per video
+MAX_VIDEO_MINUTES = _env_num("CLIPPILOT_MAX_VIDEO_MINUTES", 30)          # per video
+STORAGE_QUOTA_GB = _env_num("CLIPPILOT_STORAGE_QUOTA_GB", 5)             # per user
+DAILY_PROCESSING_MINUTES = _env_num("CLIPPILOT_DAILY_MINUTES", 120)      # video minutes analysed per user per UTC day
+MAX_QUEUED_JOBS = int(_env_num("CLIPPILOT_MAX_QUEUED_JOBS", 30))         # waiting + running, per user
+ALLOWED_WHISPER_MODELS = [m.strip() for m in os.environ.get("CLIPPILOT_WHISPER_MODELS", "tiny,base").split(",") if m.strip()]
+RATE_LIMIT_PER_MIN = int(_env_num("CLIPPILOT_RATE_LIMIT", 600))          # API requests per user per minute
+RATE_LIMIT_WRITES_PER_MIN = int(_env_num("CLIPPILOT_RATE_LIMIT_WRITES", 120))  # POST/PUT/PATCH/DELETE
+# Resume queued and interrupted jobs after a restart (default: server mode only)
+RESUME_JOBS = os.environ.get("CLIPPILOT_RESUME_JOBS", "on" if AUTH_ENABLED else "off").strip().lower() in ("on", "1", "true", "yes")
+# Heavy jobs (analysis, rendering, local AI) at once. 0 = decide from CPU and RAM.
+HEAVY_JOBS = int(_env_num("CLIPPILOT_HEAVY_JOBS", 0))
+MIN_FREE_RAM_MB = int(_env_num("CLIPPILOT_MIN_FREE_RAM_MB", 1500))       # don't start a 2nd heavy job below this
+ZIP_KEEP_HOURS = _env_num("CLIPPILOT_ZIP_KEEP_HOURS", 24)

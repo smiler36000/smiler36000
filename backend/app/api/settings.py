@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
 from app.api.auth import current_user, require_admin
+from app.services import quotas
 from app.config import AUTH_ENABLED, CLIPPILOT_STORAGE, UPLOADS_DIR, EXPORTS_DIR, TEMP_DIR, MODELS_DIR, FFMPEG_EXE
 from app.services.accounts import CurrentUser
 from app.settings_store import Settings, load_settings, save_settings
@@ -56,4 +57,6 @@ def update_settings(changes: dict, _admin: CurrentUser = Depends(require_admin))
         new = Settings(**current)
     except ValidationError as e:
         raise HTTPException(status_code=422, detail="; ".join(err["msg"] for err in e.errors()))
+    if "whisper_model" in changes:
+        quotas.check_whisper_setting(new.whisper_model)
     return _with_info(save_settings(new))

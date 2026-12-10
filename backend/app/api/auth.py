@@ -191,6 +191,14 @@ def me(user: CurrentUser = Depends(current_user)):
     return _user_json(user)
 
 
+@router.get("/usage")
+def usage(user: CurrentUser = Depends(current_user)):
+    """Your storage, today's analysis minutes, your jobs in the queue (with
+    place in line and an estimate) and this server's limits."""
+    from app.services import quotas
+    return quotas.usage(user.id)
+
+
 class PasswordChange(BaseModel):
     current_password: str
     new_password: str

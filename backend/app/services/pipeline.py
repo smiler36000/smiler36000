@@ -91,6 +91,8 @@ def run_processing_job(job_id: int, cancel: threading.Event) -> None:
         progress(0, "Starting", status="transcribing", force=True)
 
         settings = load_settings()
+        from app.services import quotas
+        settings.whisper_model = quotas.allowed_whisper_model(settings.whisper_model)   # server: tiny/base only
         opts = process_options.pop(job_id, None) or dict(job.options or {})
         from app.config import TEMP_AUDIO_DIR, TEMP_DIR, TEMP_SEGMENTS_DIR
         from app.services import perf
@@ -407,29 +409,45 @@ def run_export_job(export_id: int, cancel: threading.Event) -> None:
         db.close()
 
 
-def recover_interrupted_jobs() -> None:
-    """Jobs can't survive a server restart (they ran in memory). Mark any
-    that were queued or running as failed so the UI doesn't wait forever."""
+def recover_interrupted_jobs(resumed=()) -> None:
+    """Mark work left queued or running by the last run as failed, so the UI
+    doesn't wait forever. Jobs the queue is resuming (server mode, see
+    JobManager.recover) are passed in `resumed` and left alone."""
+    keep = set(resumed)
     db = SessionLocal()
     try:
         msg = "Interrupted: the server restarted before this job finished. Start it again."
         for job in db.query(ProcessingJob).filter(
             ProcessingJob.status.in_(["pending", "transcribing", "analysing"])
         ):
+            if ("process", job.id) in keep:
+                continue
             job.status, job.message, job.completed_at = "failed", msg, utcnow()
             project = db.get(Project, job.project_id)
             if project is not None and project.status in ("transcribing", "analysing", "queued"):
                 project.status = "failed"
         for export in db.query(Export).filter(Export.status.in_(["pending", "processing"])):
+            if ("export", export.id) in keep:
+                continue
             export.status, export.message, export.completed_at = "failed", msg, utcnow()
         from app.database import UrlImport
         for imp in db.query(UrlImport).filter(UrlImport.status.in_(["pending", "downloading", "checking"])):
+            if ("url_import", imp.id) in keep:
+                continue
             imp.status, imp.message, imp.completed_at = "failed", msg, utcnow()
         from app.database import AssistantTask, YouTubePackage
         for pkg in db.query(YouTubePackage).filter(YouTubePackage.status.in_(["pending", "processing"])):
+            if ("youtube_package", pkg.id) in keep:
+                continue
             pkg.status, pkg.message, pkg.completed_at = "failed", msg, utcnow()
         for task in db.query(AssistantTask).filter(AssistantTask.status.in_(["pending", "processing"])):
+            if ("assistant_task", task.id) in keep:
+                continue
             task.status, task.message, task.completed_at = "failed", msg, utcnow()
+        from app.database import ZipJob
+        for z in db.query(ZipJob).filter(ZipJob.status.in_(["pending", "processing"])):
+            if ("zip", z.id) not in keep:
+                z.status, z.message, z.completed_at = "failed", msg, utcnow()
         db.commit()
     finally:
         db.close()
@@ -474,17 +492,48 @@ def clean_leftover_files() -> list:
     return removed
 
 
+def _project_owner(db, project_id):
+    p = db.get(Project, project_id) if project_id else None
+    return p.owner_id if p is not None else None
+
+
+def _clip_owner(db, clip_id):
+    c = db.get(Clip, clip_id) if clip_id else None
+    return _project_owner(db, c.project_id) if c is not None else None
+
+
+def _sync_project(db, job, status):
+    """A processing job's project shows the same state while it waits or fails."""
+    project = db.get(Project, job.project_id)
+    if project is not None:
+        if status == "pending":
+            project.status = "queued"
+        elif status == "failed":
+            project.status = "failed"
+
+
 def register_jobs() -> None:
+    """Background work and what each kind needs from the queue: the row it
+    reports on (for retries and waiting messages) and who it belongs to."""
+    from app.database import AssistantTask, UrlImport, YouTubePackage, ZipJob
     from app.services.ai.llm import run_metadata_job
-
-    job_manager.register("process", run_processing_job)
-    job_manager.register("export", run_export_job)
-    job_manager.register("metadata_ai", run_metadata_job)   # optional local AI; same single worker
-    from app.services.studio.package import run_package_job
-    job_manager.register("youtube_package", run_package_job)   # Creator Studio; same single worker
     from app.services.assistant.tasks import run_assistant_task
-    job_manager.register("assistant_task", run_assistant_task)  # AI assistant batch work (thumbnails)
-
     from app.services.sources.url_jobs import run_url_import
-    from app.utils.job_manager import import_manager
-    import_manager.register("url_import", run_url_import)
+    from app.services.studio.package import run_package_job
+    from app.services.zips import run_zip_job
+    from app.utils.job_manager import import_manager, light_manager
+
+    job_manager.register("process", run_processing_job, model=ProcessingJob, sync=_sync_project,
+                         owner=lambda db, i: _project_owner(db, getattr(db.get(ProcessingJob, i), "project_id", None)))
+    job_manager.register("export", run_export_job, model=Export,
+                         owner=lambda db, i: _clip_owner(db, getattr(db.get(Export, i), "clip_id", None)))
+    # Optional local AI titles: the clip itself is the item (no status row), so no retries
+    job_manager.register("metadata_ai", run_metadata_job, retries=0, owner=_clip_owner)
+    job_manager.register("youtube_package", run_package_job, model=YouTubePackage,
+                         owner=lambda db, i: _clip_owner(db, getattr(db.get(YouTubePackage, i), "clip_id", None)))
+    job_manager.register("assistant_task", run_assistant_task, model=AssistantTask,
+                         owner=lambda db, i: getattr(db.get(AssistantTask, i), "owner_id", None))
+    import_manager.register("url_import", run_url_import, model=UrlImport,
+                            owner=lambda db, i: getattr(db.get(UrlImport, i), "owner_id", None))
+    light_manager.register("zip", run_zip_job, model=ZipJob, retries=1,
+                           owner=lambda db, i: getattr(db.get(ZipJob, i), "owner_id", None))

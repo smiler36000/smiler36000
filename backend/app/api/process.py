@@ -195,7 +195,7 @@ def start_processing(project_id: int, body: Optional[StartRequest] = None, db: S
         opts["keep_existing"] = True
     if body is not None and body.processing_mode:
         opts["processing_mode"] = body.processing_mode
-    job.options = {k: v for k, v in opts.items() if k != "durations"} or None
+    job.options = dict(opts) or None     # kept on the job so a resumed job runs the same way
     db.commit()
     if opts:
         process_options[job.id] = opts

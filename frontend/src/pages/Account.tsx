@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react"
-import { AlertCircle, Check, Copy, KeyRound, Loader2, Shield, Ticket, UserX, UserCheck, X } from "lucide-react"
-import { api, errorMessage, type AccountRow, type InviteRow } from "../api"
+import { AlertCircle, Check, Copy, Gauge, KeyRound, Loader2, Shield, Ticket, UserX, UserCheck, X } from "lucide-react"
+import { api, errorMessage, type AccountRow, type InviteRow, type Usage } from "../api"
 import { useAuth } from "../components/auth"
 import { Badge, Button, Card, Input, PageHeader } from "../components/ui"
 
@@ -24,9 +24,79 @@ export const Account = () => {
     <div className="pb-10 space-y-6">
       <PageHeader title="Account" subtitle={<>Signed in as <span className="text-slate-200">{user?.username}</span>
         {user?.role === "admin" && <Badge variant="accent" className="ml-2">administrator</Badge>}</>} />
+      <UsageCard />
       <PasswordCard />
       {user?.role === "admin" && <><InvitesCard /><UsersCard /></>}
     </div>
+  )
+}
+
+const KIND_LABEL: Record<string, string> = {
+  process: "Analysis", export: "Export", youtube_package: "YouTube package", metadata_ai: "AI titles",
+  assistant_task: "Thumbnails", url_import: "Video download", zip: ".zip download",
+}
+const gb = (b: number) => (b >= 1024 ** 3 ? `${(b / 1024 ** 3).toFixed(2)} GB` : `${(b / 1024 ** 2).toFixed(1)} MB`)
+const mins = (s: number) => (s < 90 ? "under 2 min" : `about ${Math.round(s / 60)} min`)
+
+const Meter = ({ label, used, limit, text }: { label: string; used: number; limit: number | null; text: string }) => {
+  const pct = limit ? Math.min(100, (used / limit) * 100) : 0
+  return (
+    <div>
+      <div className="flex justify-between text-xs mb-1"><span className="text-slate-400">{label}</span><span className="text-slate-200">{text}</span></div>
+      {limit != null && (
+        <div className="h-1.5 rounded-full bg-white/[0.06] overflow-hidden">
+          <div className={`h-full rounded-full ${pct >= 90 ? "bg-red-400" : pct >= 70 ? "bg-amber-400" : "bg-brand-gradient"}`} style={{ width: `${pct}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+const UsageCard = () => {
+  const [u, setU] = useState<Usage | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    const load = () => api.usage().then((x) => live && setU(x)).catch((e) => live && setError(errorMessage(e)))
+    load()
+    const t = window.setInterval(load, 10000)
+    return () => { live = false; window.clearInterval(t) }
+  }, [])
+  return (
+    <Card>
+      <h2 className="text-sm font-semibold text-slate-100 mb-4 flex items-center gap-2"><Gauge className="w-4 h-4" /> Usage and limits</h2>
+      {error && <p className="text-sm text-red-300">{error}</p>}
+      {!u ? !error && <Loader2 className="w-4 h-4 animate-spin text-slate-400" /> : (
+        <div className="space-y-4 max-w-xl">
+          <Meter label="Storage" used={u.storage_used} limit={u.storage_quota}
+            text={u.storage_quota ? `${gb(u.storage_used)} of ${gb(u.storage_quota)}` : `${gb(u.storage_used)} (no limit)`} />
+          <Meter label="Video analysed today" used={u.processing_minutes_today} limit={u.processing_minutes_limit}
+            text={u.processing_minutes_limit ? `${Math.round(u.processing_minutes_today)} of ${u.processing_minutes_limit} min (resets at midnight UTC)` : `${Math.round(u.processing_minutes_today)} min (no limit)`} />
+          <div className="text-xs text-slate-400 space-y-1">
+            {u.limits_enabled ? (
+              <p>Each video: up to {Math.round(u.max_upload_bytes / 1024 ** 2)} MB and {u.max_video_minutes} minutes.
+                {u.whisper_models && <> Transcription: Whisper {u.whisper_models.join(" or ")}.</>}
+                {u.max_queued_jobs && <> Up to {u.max_queued_jobs} jobs waiting at once.</>}</p>
+            ) : <p>No limits apply to your account.</p>}
+            <p>This server runs {u.heavy_workers} heavy job{u.heavy_workers === 1 ? "" : "s"} (analysis, rendering) at a time; everyone takes turns.</p>
+          </div>
+          <div>
+            <p className="text-xs text-slate-400 mb-1.5">Your jobs in the queue</p>
+            {u.jobs.length === 0 ? <p className="text-xs text-slate-500">None right now.</p> : (
+              <ul className="text-xs text-slate-300 space-y-1">
+                {u.jobs.map((j) => (
+                  <li key={`${j.kind}-${j.item_id}`} className="flex gap-2">
+                    <Badge variant={j.state === "running" ? "info" : "default"}>{j.state === "running" ? "running" : `#${j.position} in line`}</Badge>
+                    <span>{KIND_LABEL[j.kind] || j.kind}</span>
+                    {j.state === "waiting" && <span className="text-slate-500">starts in {mins(j.eta_seconds)}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </Card>
   )
 }
 

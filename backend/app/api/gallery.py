@@ -313,15 +313,13 @@ def _clip_assets(db, clip: Clip, videos_only: bool) -> List[tuple]:
     return items
 
 
-@router.get("/zip")
-def download_zip(clip_ids: Optional[str] = None, project_id: Optional[int] = None, completed: bool = False,
-                 videos_only: bool = False, db: Session = Depends(get_db)):
-    """One .zip of files that already exist (nothing is rendered here):
-    clip_ids=1,2,3 | project_id=N (all its clips) | completed=true (every clip with a finished MP4).
-    Built in ClipPilotData/temp and deleted after sending."""
+def zip_items(db, clip_ids: Optional[str] = None, project_id: Optional[int] = None, completed: bool = False,
+              videos_only: bool = False):
+    """(zip name, [(path on disk or None, name in zip, text or None)]) for the
+    files that already exist. Raises 400/404 like the download routes."""
     if clip_ids:
         try:
-            ids = [int(x) for x in clip_ids.split(",") if x.strip()]
+            ids = [int(x) for x in str(clip_ids).split(",") if x.strip()]
         except ValueError:
             raise HTTPException(status_code=400, detail="clip_ids must be comma-separated numbers")
         clips = _clips(db, ids)
@@ -343,6 +341,26 @@ def download_zip(clip_ids: Optional[str] = None, project_id: Optional[int] = Non
         items += _clip_assets(db, c, videos_only)
     if not any(path for path, _n, _t in items) and not any(t for _p, _n, t in items):
         raise HTTPException(status_code=404, detail="Nothing to download yet: export the clips first.")
+    return label, items
+
+
+def server_mode_zip_refused() -> None:
+    """On a shared server a big .zip is built in the background queue
+    (POST /api/gallery/zip-jobs) instead of inside a web request."""
+    from app import config
+    if config.AUTH_ENABLED:
+        raise HTTPException(status_code=409, detail="On this server, .zip downloads are prepared in the background: "
+                                                    "use the download button in the app (POST /api/gallery/zip-jobs).")
+
+
+@router.get("/zip")
+def download_zip(clip_ids: Optional[str] = None, project_id: Optional[int] = None, completed: bool = False,
+                 videos_only: bool = False, db: Session = Depends(get_db)):
+    """One .zip of files that already exist (nothing is rendered here):
+    clip_ids=1,2,3 | project_id=N (all its clips) | completed=true (every clip with a finished MP4).
+    Built in ClipPilotData/temp and deleted after sending. Desktop mode only."""
+    server_mode_zip_refused()
+    label, items = zip_items(db, clip_ids, project_id, completed, videos_only)
     size = sum(os.path.getsize(p) for p, _n, _t in items if p)
     if shutil.disk_usage(str(TEMP_DIR)).free - size < MIN_FREE_BYTES:
         raise HTTPException(status_code=507, detail="Not enough free space on D: to build the zip.")
@@ -357,3 +375,60 @@ def download_zip(clip_ids: Optional[str] = None, project_id: Optional[int] = Non
                 z.writestr(name, text)
     return FileResponse(tmp, filename=f"{label}.zip", media_type="application/zip",
                         background=BackgroundTask(lambda: os.path.exists(tmp) and os.remove(tmp)))
+
+
+# ---------------------------------------------------------------- background .zip (server mode)
+
+class ZipRequest(BaseModel):
+    clip_ids: Optional[List[int]] = None
+    project_id: Optional[int] = None
+    completed: bool = False
+    videos_only: bool = False
+    package_id: Optional[int] = None
+
+
+@router.post("/zip-jobs")
+def create_zip_job(body: ZipRequest, db: Session = Depends(get_db)):
+    """Queue a .zip of finished files; poll GET /zip-jobs/{id}, then download."""
+    from app.services import zips
+    spec = {k: v for k, v in body.model_dump().items() if v not in (None, False)}
+    if "clip_ids" in spec:
+        spec["clip_ids"] = ",".join(str(i) for i in spec["clip_ids"])
+    return zips.queue_zip(db, spec)
+
+
+@router.get("/zip-jobs")
+def list_zip_jobs(db: Session = Depends(get_db)):
+    from app.services import zips
+    zips.remove_expired()
+    return {"jobs": zips.latest_jobs(db)}
+
+
+@router.get("/zip-jobs/{zip_id}")
+def get_zip_job(zip_id: int, db: Session = Depends(get_db)):
+    from app.database import ZipJob
+    from app.services import zips
+    z = db.get(ZipJob, zip_id)
+    if z is None:
+        raise HTTPException(status_code=404, detail="Download not found")
+    return zips.zip_to_dict(z)
+
+
+@router.post("/zip-jobs/{zip_id}/cancel")
+def cancel_zip_job(zip_id: int, db: Session = Depends(get_db)):
+    from app.database import ZipJob
+    from app.services import zips
+    from app.utils.job_manager import light_manager
+    z = db.get(ZipJob, zip_id)
+    if z is None:
+        raise HTTPException(status_code=404, detail="Download not found")
+    if z.status in ("pending", "processing"):
+        light_manager.cancel("zip", z.id)
+    return zips.zip_to_dict(z)
+
+
+@router.get("/zip-jobs/{zip_id}/download")
+def download_zip_job(zip_id: int, db: Session = Depends(get_db)):
+    from app.services import zips
+    path, name = zips.file_for_download(db, zip_id)
+    return FileResponse(path, filename=name, media_type="application/zip")

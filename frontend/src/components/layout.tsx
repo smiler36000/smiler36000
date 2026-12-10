@@ -17,6 +17,7 @@ import {
   Bot,
   Image as ImageIcon,
   LogOut,
+  WifiOff,
   UserCircle2,
 } from "lucide-react"
 import { Button, cx } from "./ui"
@@ -228,6 +229,35 @@ const TITLES: [string, string][] = [
   ["/", "Dashboard"],
 ]
 
+// --------------------------------------------------------------- server unavailable
+// Shown when a request can't reach the server (stopped, restarting, or the
+// network is down). Checks again every 5 s and hides itself when it's back.
+const OfflineBanner = () => {
+  const [down, setDown] = React.useState(false)
+  React.useEffect(() => {
+    const onDown = () => setDown(true)
+    window.addEventListener("clippilot:offline", onDown)
+    return () => window.removeEventListener("clippilot:offline", onDown)
+  }, [])
+  React.useEffect(() => {
+    if (!down) return
+    const t = window.setInterval(async () => {
+      try {
+        const r = await fetch("/api/health", { cache: "no-store" })
+        if (r.ok) setDown(false)
+      } catch { /* still down */ }
+    }, 5000)
+    return () => window.clearInterval(t)
+  }, [down])
+  if (!down) return null
+  return (
+    <div role="alert" className="shrink-0 px-4 sm:px-6 lg:px-8 py-2.5 bg-amber-500/10 border-b border-amber-400/25 text-sm text-amber-200 flex items-center gap-2">
+      <WifiOff className="w-4 h-4 shrink-0" />
+      <span>Can't reach the ClipPilot server right now. It may be restarting. Everything already saved is safe, and this page reconnects by itself.</span>
+    </div>
+  )
+}
+
 export const Layout = ({ children }: { children: React.ReactNode }) => {
   const { pathname } = useLocation()
   const navigate = useNavigate()
@@ -276,6 +306,7 @@ export const Layout = ({ children }: { children: React.ReactNode }) => {
             </Button>
           )}
         </header>
+        <OfflineBanner />
         <main className="flex-1 overflow-y-auto">
           <div className={cx("mx-auto px-4 sm:px-6 lg:px-8 py-6 lg:py-8 animate-fade-in", editor ? "max-w-[1600px]" : "max-w-[1320px]")} key={pathname}>
             {children}
