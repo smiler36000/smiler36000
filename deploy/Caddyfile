@@ -1,0 +1,47 @@
+# Caddy: HTTPS for ClipPilot AI (free certificates from Let's Encrypt, renewed
+# automatically). install.sh writes this to /etc/caddy/Caddyfile and replaces
+# __SITE__ with your address, e.g. 203-0-113-7.sslip.io or clippilot.example.com.
+#   sudo caddy validate --config /etc/caddy/Caddyfile
+#   sudo systemctl reload caddy
+
+{
+	# Contact for certificate expiry notices; optional. Uncomment and fill in to use it.
+	# email you@example.com
+}
+
+__SITE__ {
+	# Uploads: the app's own limit is 500 MB per video (CLIPPILOT_MAX_UPLOAD_MB);
+	# this is a little higher so the app can answer with a clear message.
+	request_body {
+		max_size 600MB
+	}
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:8000 {
+		# progress updates and video streaming go straight through
+		flush_interval -1
+		transport http {
+			# exports and .zip downloads of big projects can take a while
+			read_timeout 10m
+			write_timeout 10m
+		}
+	}
+
+	log {
+		output file /var/log/caddy/clippilot-access.log {
+			roll_size 20MiB
+			roll_keep 5
+			roll_keep_for 720h
+		}
+	}
+}

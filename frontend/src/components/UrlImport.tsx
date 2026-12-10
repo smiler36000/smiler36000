@@ -42,7 +42,12 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
   const stopPoll = useRef<(() => void) | null>(null)
   const [freeBytes, setFreeBytes] = useState<number | null>(null)
 
+  const [blocked, setBlocked] = useState<string | null>(null)   // server mode: links may be admin-only
+
   useEffect(() => () => stopPoll.current?.(), [])
+  useEffect(() => {
+    api.urlImportPolicy().then((p) => setBlocked(p.allowed ? null : p.message || "Importing from links isn't available.")).catch(() => undefined)
+  }, [])
   useEffect(() => {
     api.storage().then((s) => setFreeBytes(s.drive.free_bytes)).catch(() => undefined)
   }, [])
@@ -124,6 +129,17 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
     } catch (e) {
       setError(errorMessage(e))
     }
+  }
+
+  if (blocked) {
+    return (
+      <div className={cx("w-full", compact ? "max-w-2xl mx-auto" : "")}>
+        <div className="flex items-start gap-3 p-4 rounded-xl border border-sky-400/25 bg-sky-500/10 text-sm text-sky-200">
+          <Link2 className="w-4 h-4 mt-0.5 shrink-0" />
+          <p>{blocked}</p>
+        </div>
+      </div>
+    )
   }
 
   return (

@@ -764,6 +764,11 @@ def do_history(db, session, a, active):
 
 def do_import_video(db, session, a, active):
     from app.services.retrieval import inspect_source
+    from app.services.url_policy import UrlImportBlocked, check_url_import
+    try:
+        check_url_import()
+    except UrlImportBlocked as e:
+        raise Problem(str(e))
     p = a["params"]
     data = inspect_source(p["url"], True)
     if not data.get("valid") or not data.get("retrievable"):
@@ -792,9 +797,11 @@ def do_confirm(db, session, a, active):
         raise Problem("Unknown confirmation.")
     from app.services.retrieval import prepare_import
     from app.services.retrieval.base import ProviderUnavailable, RetrievalError
+    from app.services.url_policy import UrlImportBlocked, check_url_import
     try:
+        check_url_import()
         info = prepare_import(pend["url"], permission_confirmed=True)
-    except (ProviderUnavailable, RetrievalError) as e:
+    except (ProviderUnavailable, RetrievalError, UrlImportBlocked) as e:
         raise Problem(str(e))
     if db.query(UrlImport).filter(UrlImport.url == info["url"],
                                   UrlImport.status.in_(("pending", "downloading", "checking"))).first():

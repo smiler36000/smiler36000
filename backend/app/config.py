@@ -255,3 +255,7 @@ RESUME_JOBS = os.environ.get("CLIPPILOT_RESUME_JOBS", "on" if AUTH_ENABLED else 
 HEAVY_JOBS = int(_env_num("CLIPPILOT_HEAVY_JOBS", 0))
 MIN_FREE_RAM_MB = int(_env_num("CLIPPILOT_MIN_FREE_RAM_MB", 1500))       # don't start a 2nd heavy job below this
 ZIP_KEEP_HOURS = _env_num("CLIPPILOT_ZIP_KEEP_HOURS", 24)
+# Who may import from YouTube links in server mode: admin | everyone | off (see services/url_policy.py)
+URL_IMPORT = os.environ.get("CLIPPILOT_URL_IMPORT", "admin").strip().lower()
+if URL_IMPORT not in ("admin", "everyone", "off"):
+    URL_IMPORT = "admin"

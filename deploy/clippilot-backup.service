@@ -1,0 +1,11 @@
+# Nightly backup + restore test (run by clippilot-backup.timer).
+#   sudo systemctl start clippilot-backup     - back up now
+#   sudo journalctl -u clippilot-backup       - what happened
+[Unit]
+Description=ClipPilot AI backup and restore test
+
+[Service]
+Type=oneshot
+ExecStart=/opt/clippilot/deploy/backup.sh
+Nice=10
+IOSchedulingClass=idle

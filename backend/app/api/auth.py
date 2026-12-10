@@ -18,6 +18,7 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from app import config
+from app.services.url_policy import set_request_admin
 from app.settings_store import set_settings_owner
 from app.database import AuthSession, Invite, SessionLocal, User, owner_user_id
 from app.services import accounts
@@ -83,12 +84,14 @@ async def auth_middleware(request: Request, call_next):
                               "Set CLIPPILOT_AUTH=on to serve other machines.")
         request.state.user = await run_in_threadpool(_desktop_user)
         set_settings_owner(request.state.user.id)
+        set_request_admin(True)
         return await call_next(request)
 
     token, from_cookie = _token(request)
     user = await run_in_threadpool(accounts.user_for_token, token) if token else None
     request.state.user = user
     set_settings_owner(user.id if user is not None else None)   # personal settings (server mode)
+    set_request_admin(bool(user is not None and user.is_admin))
     if user is None and path not in PUBLIC_PATHS:
         return _deny(401, "Please sign in.")
     if user is not None and from_cookie and request.method not in SAFE_METHODS and not _origin_ok(request):
