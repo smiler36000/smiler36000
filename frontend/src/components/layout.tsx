@@ -21,7 +21,7 @@ import {
   UserCircle2,
 } from "lucide-react"
 import { Button, cx } from "./ui"
-import { api, formatBytes } from "../api"
+import { api, apiUrl, formatBytes } from "../api"
 
 // --------------------------------------------------------------- brand
 export const Logo = ({ compact = false }: { compact?: boolean }) => (
@@ -48,7 +48,7 @@ const useEngineStatus = () => {
   React.useEffect(() => {
     let alive = true
     const check = () =>
-      fetch("/api/health")
+      fetch(apiUrl("/api/health"), { credentials: "include" })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((d) => alive && setState({ ok: true, busy: !!d.worker_busy }))
         .catch(() => alive && setState({ ok: false, busy: false }))
@@ -243,7 +243,7 @@ const OfflineBanner = () => {
     if (!down) return
     const t = window.setInterval(async () => {
       try {
-        const r = await fetch("/api/health", { cache: "no-store" })
+        const r = await fetch(apiUrl("/api/health"), { cache: "no-store" })
         if (r.ok) setDown(false)
       } catch { /* still down */ }
     }, 5000)

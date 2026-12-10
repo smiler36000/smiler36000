@@ -19,6 +19,7 @@ large is written to C:.
 """
 
 import os
+import shutil
 import logging
 import tempfile
 from pathlib import Path
@@ -55,9 +56,24 @@ _DEFAULT_FFMPEG_BIN = (
     PROJECT_ROOT.parent / "ClipPilotAI" / "tools" / "ffmpeg"
     / "ffmpeg-master-latest-win64-lgpl" / "bin"
 )
+IS_WINDOWS = os.name == "nt"
+EXE = ".exe" if IS_WINDOWS else ""        # program file names: ffmpeg.exe on Windows, ffmpeg on Linux
+
+
+def _tool(env_name: str, bundled: Path, program: str) -> Path:
+    """A program from its environment variable, else the copy in tools/,
+    else the system one on PATH (e.g. /usr/bin/ffmpeg on a Linux server)."""
+    if os.environ.get(env_name, "").strip():
+        return _env_path(env_name, bundled)
+    if bundled.is_file():
+        return bundled
+    found = shutil.which(program)
+    return Path(found) if found else bundled
+
+
 FFMPEG_BIN_DIR = _env_path("CLIPPILOT_FFMPEG_DIR", _DEFAULT_FFMPEG_BIN)
-FFMPEG_EXE = _env_path("CLIPPILOT_FFMPEG", FFMPEG_BIN_DIR / "ffmpeg.exe")
-FFPROBE_EXE = _env_path("CLIPPILOT_FFPROBE", FFMPEG_BIN_DIR / "ffprobe.exe")
+FFMPEG_EXE = _tool("CLIPPILOT_FFMPEG", FFMPEG_BIN_DIR / f"ffmpeg{EXE}", "ffmpeg")
+FFPROBE_EXE = _tool("CLIPPILOT_FFPROBE", FFMPEG_BIN_DIR / f"ffprobe{EXE}", "ffprobe")
 
 
 def _validate_executables_on_import():
@@ -71,8 +87,8 @@ def _validate_executables_on_import():
         raise RuntimeError(
             "ClipPilot AI requires FFmpeg and FFprobe.\n"
             "Not found:\n" + "\n".join(missing) + "\n\n"
-            "Fix: set CLIPPILOT_FFMPEG_DIR (folder containing ffmpeg.exe and "
-            "ffprobe.exe), or CLIPPILOT_FFMPEG / CLIPPILOT_FFPROBE (full paths), "
+            "Fix: install FFmpeg (Linux: sudo apt install ffmpeg), or set CLIPPILOT_FFMPEG_DIR "
+            "(folder containing ffmpeg and ffprobe), or CLIPPILOT_FFMPEG / CLIPPILOT_FFPROBE (full paths), "
             f"in {PROJECT_ROOT / '.env'} or as environment variables."
         )
 
@@ -107,7 +123,7 @@ MUSIC_DIR = CLIPPILOT_STORAGE / "music"
 # JavaScript runtime (Deno) for YouTube, kept next to FFmpeg in tools/.
 CACHE_DIR = CLIPPILOT_STORAGE / "cache"
 YTDLP_CACHE_DIR = CACHE_DIR / "yt-dlp"
-DENO_EXE = _env_path("CLIPPILOT_DENO", PROJECT_ROOT.parent / "ClipPilotAI" / "tools" / "deno" / "deno.exe")
+DENO_EXE = _tool("CLIPPILOT_DENO", PROJECT_ROOT.parent / "ClipPilotAI" / "tools" / "deno" / f"deno{EXE}", "deno")
 os.environ.setdefault("DENO_DIR", str(CACHE_DIR / "deno"))
 YOUTUBE_MAX_HEIGHT = int(os.getenv("CLIPPILOT_YOUTUBE_MAX_HEIGHT", "720"))   # 720p keeps 8 GB RAM happy
 YOUTUBE_MAX_DURATION = 3 * 60 * 60                                           # 3 hours

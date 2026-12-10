@@ -46,7 +46,10 @@ export const Settings = () => {
     setError(null)
     try {
       // brand_kit_id is set by the Brand kits panel itself
-      const { info: _info, caption_styles: _styles, brand_kit_id: _kit, ...changes } = s
+      const { info: _info, caption_styles: _styles, brand_kit_id: _kit, read_only: _ro, personal: _p, server_fields: _sf,
+        can_edit_server: _ces, ...changes } = s
+      // Server mode: only an administrator changes the server-wide fields
+      if (s.personal && !s.can_edit_server) for (const k of s.server_fields || []) delete (changes as any)[k]
       setS(await api.saveSettings(changes))
       setSaved(true)
     } catch (err) {
@@ -56,17 +59,21 @@ export const Settings = () => {
     }
   }
 
+  const locked = !!s?.personal && !s?.can_edit_server
+
   if (!s) {
     return <div className="text-slate-50 max-w-xl">{error ? <p className="text-red-400">{error}</p> : <SkeletonText lines={5} />}</div>
   }
 
   return (
     <div className="pb-8 max-w-4xl">
-      <PageHeader title="Settings" subtitle="Defaults for analysis, captions and exports. Saved to settings.json in ClipPilotData on D:." />
-      {s?.read_only && (
+      <PageHeader title="Settings" subtitle={s.personal
+        ? "Your defaults for analysis, captions and exports. Saved to your account; other people on this server have their own."
+        : "Defaults for analysis, captions and exports. Saved to settings.json in ClipPilotData on D:."} />
+      {locked && (
         <div className="mb-6 p-4 rounded-xl border border-sky-400/25 bg-sky-500/10 text-sm text-sky-200">
-          These settings apply to everyone on this server, so only an administrator can change them.
-          You can still choose formats, captions and branding for each export.
+          The transcription model and speaker detection apply to everyone on this server, so only an administrator
+          can change them. Everything else on this page is yours to set.
         </div>
       )}
       <nav className="flex gap-2 overflow-x-auto pb-2 mb-6 sticky top-0 z-10 bg-slate-950/90 backdrop-blur py-2">
@@ -96,6 +103,7 @@ export const Settings = () => {
                   type="button"
                   key={m.id}
                   onClick={() => set("whisper_model", m.id)}
+                  disabled={locked}
                   className={
                     "text-left px-4 py-3 rounded-lg border transition-all " +
                     (s.whisper_model === m.id ? "bg-purple-600/20 border-purple-500 text-white" : "bg-slate-800 border-slate-600 text-slate-300 hover:bg-slate-700")
@@ -113,6 +121,7 @@ export const Settings = () => {
                 description="Who speaks when, for interviews and podcasts. Runs after transcription (about 0.2× the video length, ~200 MB RAM). You can switch it per video on the Ready-to-analyse screen."
                 checked={s.detect_speakers}
                 onChange={(v) => set("detect_speakers", v)}
+                disabled={locked}
               />
             </div>
           </CardContent>

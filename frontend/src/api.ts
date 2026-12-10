@@ -348,6 +348,9 @@ export interface Settings {
   caption_fonts?: string[]
   info?: Record<string, string>
   read_only?: boolean      // server mode, not an administrator
+  personal?: boolean       // server mode: these are your own settings
+  server_fields?: string[]  // ...except these, which apply to the whole server
+  can_edit_server?: boolean
 }
 
 export type Resolution = "1080" | "720"
@@ -426,6 +429,27 @@ export interface UploadResult {
   source_url: string | null
 }
 
+// ---------------------------------------------------------------- where the API is
+// Same server by default ("/api/..."). When the pages are hosted somewhere
+// else (e.g. Cloudflare Pages), build with VITE_API_BASE=https://api.example.com
+export const API_BASE = ((import.meta.env.VITE_API_BASE as string | undefined) || "").replace(/\/+$/, "")
+/** Full address of an API path (also used for <video>, <img> and download links). */
+export const apiUrl = (path: string): string => (API_BASE && path.startsWith("/api/") ? API_BASE + path : path)
+const CREDENTIALS: RequestCredentials = API_BASE ? "include" : "same-origin"
+
+/** Links the server sends back ("/api/exports/3/download") point at the API too. */
+function withApiBase<T>(data: T): T {
+  if (!API_BASE || data == null) return data
+  if (typeof data === "string") return apiUrl(data) as unknown as T
+  if (Array.isArray(data)) return data.map(withApiBase) as unknown as T
+  if (typeof data === "object") {
+    const out: any = {}
+    for (const [k, v] of Object.entries(data as any)) out[k] = withApiBase(v)
+    return out
+  }
+  return data
+}
+
 // ---------------------------------------------------------------- accounts
 export interface AuthUser { id: number; username: string; role: "admin" | "user" }
 export interface AuthStatus { auth_enabled: boolean; user: AuthUser | null; min_password: number }
@@ -464,7 +488,7 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   try {
-    res = await fetch(path, init)
+    res = await fetch(apiUrl(path), { credentials: CREDENTIALS, ...init })
   } catch {
     window.dispatchEvent(new Event("clippilot:offline"))
     throw new ApiError(0, "Cannot reach the ClipPilot backend. Is it running on port 8000?")
@@ -485,7 +509,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const msg = typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map((d: any) => d.msg).join("; ") : `Request failed (${res.status})`
     throw new ApiError(res.status, res.status === 502 || res.status === 504 ? "Cannot reach the ClipPilot backend. Is it running on port 8000?" : msg)
   }
-  return data as T
+  return withApiBase(data) as T
 }
 
 const json = (method: string, body: unknown): RequestInit => ({
@@ -621,7 +645,7 @@ export interface PackageOptions {
 async function thumbRequest(path: string, body: unknown): Promise<{ blob: Blob; warnings: string[]; savedTo: string | null }> {
   let res: Response
   try {
-    res = await fetch(path, json("POST", body))
+    res = await fetch(apiUrl(path), { credentials: CREDENTIALS, ...json("POST", body) })
   } catch {
     throw new ApiError(0, "Cannot reach the ClipPilot backend. Is it running on port 8000?")
   }
@@ -844,7 +868,8 @@ export const api = {
       if (projectId) form.append("project_id", String(projectId))
       form.append("file", file)
       const xhr = new XMLHttpRequest()
-      xhr.open("POST", "/api/upload")
+      xhr.open("POST", apiUrl("/api/upload"))
+      xhr.withCredentials = !!API_BASE
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100))
       xhr.onload = () => {
         let data: any = null
@@ -926,7 +951,7 @@ export const api = {
   reframeInfo: (clipId: number, aspect: AspectRatio, mode: ReframeMode) =>
     request<ReframeInfo>(`/api/clips/${clipId}/reframe?aspect=${encodeURIComponent(aspect)}&mode=${mode}`),
   clipSpeakers: (clipId: number) => request<ClipSpeakers>(`/api/clips/${clipId}/speakers`),
-  captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => `/api/clips/${clipId}/captions.${fmt}`,
+  captionFileUrl: (clipId: number, fmt: "srt" | "vtt") => apiUrl(`/api/clips/${clipId}/captions.${fmt}`),
 
   startExport: (clipId: number, opts: ExportOptions = {}) =>
     request<ExportStatus>(`/api/exports/${clipId}/export`, json("POST", opts)),
@@ -951,16 +976,16 @@ export const api = {
   },
   removeBrandFile: (id: string, slot: "logo" | "intro" | "outro") =>
     request<BrandKit>(`/api/brand/${id}/${slot}`, { method: "DELETE" }),
-  brandLogoUrl: (kit: BrandKit) => `/api/brand/${kit.id}/logo.png?v=${encodeURIComponent(kit.logo?.file ?? "")}`,
+  brandLogoUrl: (kit: BrandKit) => apiUrl(`/api/brand/${kit.id}/logo.png?v=${encodeURIComponent(kit.logo?.file ?? "")}`),
   exportStatus: (exportId: number) => request<ExportStatus>(`/api/exports/${exportId}/status`),
   latestExport: (clipId: number) => request<ExportStatus>(`/api/exports/${clipId}`),
   /** Every finished export file (all formats), newest first. */
   listExports: (clipId?: number) => request<ExportFile[]>(`/api/exports${clipId != null ? `?clip_id=${clipId}` : ""}`),
-  downloadUrl: (exportId: number) => `/api/exports/${exportId}/download`,
+  downloadUrl: (exportId: number) => apiUrl(`/api/exports/${exportId}/download`),
 
-  videoUrl: (videoId: number) => `/api/media/videos/${videoId}`,
-  videoThumbUrl: (videoId: number) => `/api/media/videos/${videoId}/thumbnail.jpg`,
-  clipThumbUrl: (clip: { id: number; start_time: number }) => `/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`,
+  videoUrl: (videoId: number) => apiUrl(`/api/media/videos/${videoId}`),
+  videoThumbUrl: (videoId: number) => apiUrl(`/api/media/videos/${videoId}/thumbnail.jpg`),
+  clipThumbUrl: (clip: { id: number; start_time: number }) => apiUrl(`/api/media/clips/${clip.id}/thumbnail.jpg?t=${Math.round(clip.start_time * 10)}`),
 
   /** Validates a YouTube link against ClipPilot's rules. Downloads nothing. */
   checkUrl: (url: string) => request<UrlCheck>("/api/sources/url/check", json("POST", { url })),
@@ -1003,7 +1028,7 @@ export const api = {
     fd.append("file", file)
     return request<{ id: string; url: string }>("/api/studio/uploads", { method: "POST", body: fd })
   },
-  studioUploadUrl: (id: string) => `/api/studio/uploads/${id}`,
+  studioUploadUrl: (id: string) => apiUrl(`/api/studio/uploads/${id}`),
   studioFraming: (clipId: number) => request<FramingInfo>(`/api/studio/clips/${clipId}/framing`),
   studioSaveFraming: (clipId: number, reframe_x: number | null) =>
     request<{ reframe_x: number | null }>(`/api/studio/clips/${clipId}/framing`, json("PUT", { reframe_x })),
@@ -1013,9 +1038,9 @@ export const api = {
   studioPackageStatus: (id: number) => request<YouTubePackage>(`/api/studio/packages/${id}`),
   studioCancelPackage: (id: number) => request<{ cancelling: boolean }>(`/api/studio/packages/${id}/cancel`, { method: "POST" }),
   studioOpenPackage: (id: number) => request<{ opened: boolean }>(`/api/studio/packages/${id}/open`, { method: "POST" }),
-  studioPackageZipUrl: (id: number) => `/api/studio/packages/${id}/zip`,
+  studioPackageZipUrl: (id: number) => apiUrl(`/api/studio/packages/${id}/zip`),
   studioPackageFileUrl: (id: number, name: string, download = false) =>
-    `/api/studio/packages/${id}/files/${encodeURIComponent(name)}${download ? "?download=true" : ""}`,
+    apiUrl(`/api/studio/packages/${id}/files/${encodeURIComponent(name)}${download ? "?download=true" : ""}`),
 
   // ---- AI Editing Assistant
   assistantCapabilities: () => request<AssistantCapabilities>("/api/assistant/capabilities"),
@@ -1059,7 +1084,7 @@ export const api = {
     if (p.projectId != null) q.set("project_id", String(p.projectId))
     if (p.completed) q.set("completed", "true")
     if (p.videosOnly) q.set("videos_only", "true")
-    return `/api/gallery/zip?${q}`
+    return apiUrl(`/api/gallery/zip?${q}`)
   },
 }
 

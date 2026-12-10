@@ -12,6 +12,7 @@ Every setting here is actually used by the backend:
 import json
 import logging
 import threading
+from contextvars import ContextVar
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
@@ -84,7 +85,75 @@ class Settings(BaseModel):
         }
 
 
-def load_settings() -> Settings:
+# ---------------------------------------------------------------- server vs personal (Phase C)
+#
+# Desktop mode: one settings.json, exactly as before.
+# Server mode: settings.json holds the server-wide settings (and everyone's
+# starting defaults). Each user's own choices for everything except
+# SERVER_FIELDS are kept in user_preferences and layered on top.
+# load_settings() picks the user up from the request or the job being run
+# (see settings_owner), so callers don't need to pass it.
+
+SERVER_FIELDS = ("whisper_model", "detect_speakers")   # CPU/RAM use of the whole server: admin only
+_owner: ContextVar[Optional[int]] = ContextVar("clippilot_settings_owner", default=None)
+_UNSET = object()
+
+
+def set_settings_owner(user_id: Optional[int]):
+    """Whose preferences load_settings() uses in this request / job thread."""
+    return _owner.set(user_id)
+
+
+def reset_settings_owner(token) -> None:
+    _owner.reset(token)
+
+
+def user_prefs(user_id: int) -> dict:
+    from app.database import SessionLocal, UserPreference
+    with SessionLocal() as db:
+        row = db.get(UserPreference, user_id)
+        return dict(row.data or {}) if row is not None else {}
+
+
+def _personal(data: dict) -> dict:
+    return {k: v for k, v in data.items() if k in Settings.model_fields and k not in SERVER_FIELDS}
+
+
+def load_settings(owner_id=_UNSET) -> Settings:
+    base = load_server_settings()
+    from app import config
+    if not config.AUTH_ENABLED:
+        return base
+    uid = _owner.get() if owner_id is _UNSET else owner_id
+    prefs = _personal(user_prefs(uid)) if uid is not None else {}
+    if not prefs:
+        return base
+    try:
+        return Settings(**{**base.model_dump(), **prefs})
+    except Exception as e:
+        logger.warning(f"Ignoring invalid preferences of user {uid} ({e})")
+        return base
+
+
+def save_user_prefs(user_id: int, changes: dict) -> Settings:
+    """Merge `changes` (personal fields only) into the user's preferences.
+    Raises pydantic.ValidationError if the result isn't valid."""
+    from app.database import SessionLocal, UserPreference
+    current = load_settings(user_id).model_dump()
+    merged = {**current, **_personal(changes)}
+    Settings(**merged)                       # validate before saving
+    with SessionLocal() as db:
+        row = db.get(UserPreference, user_id)
+        mine = {**(dict(row.data or {}) if row else {}), **_personal(changes)}
+        if row is None:
+            db.add(UserPreference(user_id=user_id, data=mine))
+        else:
+            row.data = mine
+        db.commit()
+    return load_settings(user_id)
+
+
+def load_server_settings() -> Settings:
     with _lock:
         if SETTINGS_PATH.is_file():
             try:

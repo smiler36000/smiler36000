@@ -527,7 +527,9 @@ def render_clip(
         with open(os.path.join(work_dir, ass_name), "w", encoding="utf-8") as f:
             f.write(ass_text)
         temp_files.append(os.path.join(work_dir, ass_name))
-        graph_parts.append(f"{label}subtitles={ass_name}[subbed]")
+        from app.services.fonts import fontsdir_for
+        # fontsdir: the free fonts bundled with ClipPilot (Anton, Poppins...)
+        graph_parts.append(f"{label}subtitles={ass_name}:fontsdir='{fontsdir_for(work_dir)}'[subbed]")
         label = "[subbed]"
 
     extra_inputs: List[str] = []

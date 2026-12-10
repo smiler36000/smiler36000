@@ -54,8 +54,16 @@ class _PMC(ctypes.Structure):
 
 
 def process_memory_bytes() -> Optional[int]:
-    """Current working set of this process, or None if unavailable."""
+    """Current working set (Windows) / resident memory (Linux) of this
+    process, or None if unavailable."""
     if sys.platform != "win32":
+        try:
+            with open("/proc/self/status", encoding="ascii") as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
         return None
     try:
         pmc = _PMC()

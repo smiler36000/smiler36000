@@ -36,9 +36,11 @@ CAPTION_STYLES = {
 }
 OUTLINES = {"auto": None, "none": 0.0, "thin": 0.5, "thick": 1.8}
 POSITIONS = {"bottom": 2, "middle": 5, "top": 8}
-# Fonts that ship with Windows 10/11 (libass finds them in the system font folder)
-FONTS = ["Arial", "Arial Black", "Segoe UI", "Segoe UI Black", "Impact", "Bahnschrift", "Verdana",
-         "Trebuchet MS", "Georgia", "Comic Sans MS", "Consolas"]
+# Windows fonts on Windows, plus free fonts everywhere (app/services/fonts.py).
+# A Windows name saved earlier still works on Linux: its free stand-in is used.
+from app.services import fonts as _fonts  # noqa: E402
+FONTS = _fonts.caption_font_names()
+_KNOWN_FONTS = set(_fonts.WINDOWS_CAPTION_FONTS) | set(_fonts.FREE_CAPTION_FONTS)
 SIZES = {"small": 0.8, "medium": 1.0, "large": 1.25}
 
 # Words that get the accent colour when keyword colouring is on
@@ -81,7 +83,7 @@ class CaptionOptions:
             o.size = "medium"
         if o.words_per_line is not None:
             o.words_per_line = max(1, min(int(o.words_per_line), 8))
-        if o.font not in FONTS:
+        if o.font not in _KNOWN_FONTS:
             o.font = None
         if o.outline not in OUTLINES:
             o.outline = "auto"
@@ -213,6 +215,7 @@ def _header(o: CaptionOptions, width: int, height: int) -> str:
         outline_c = "&H50000000"
     if o.font:
         font = o.font
+    font = _fonts.caption_family(font)          # free stand-in where Windows fonts don't exist
     return f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {width}

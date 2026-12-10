@@ -332,6 +332,11 @@ def run():
     check(st == 403, "bob can't list users")
     st, _ = bob.req("PUT", "/api/settings", body={"whisper_model": "tiny"})
     check(st == 403, "bob can't change server settings")
+    st, mine = bob.json("PUT", "/api/settings", {"max_clips": 17, "aspect_ratio": "1:1"})
+    check(st == 200 and mine.get("max_clips") == 17, f"bob saves his own preferences ({st})")
+    st, s_a = alice.json("GET", "/api/settings")
+    check(st == 200 and s_a.get("max_clips") != 17 and s_a.get("aspect_ratio") != "1:1",
+          "bob's preferences don't change alice's settings")
     st, s_b = bob.json("GET", "/api/settings")
     check("exports_dir" not in json.dumps(s_b.get("info", {})), "bob doesn't see server folders in settings")
     st, stg = bob.json("GET", "/api/storage")
