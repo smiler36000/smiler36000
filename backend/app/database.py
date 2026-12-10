@@ -346,6 +346,16 @@ class Invite(Base):
     revoked = Column(Boolean, nullable=False, default=False)
 
 
+class UserPreference(Base):
+    """A user's own defaults (server mode): clip lengths, captions, export
+    format, brand kit... Server-wide settings stay in settings.json."""
+    __tablename__ = "user_preferences"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    data = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=True)
+
+
 # ---------------------------------------------------------------- job queue (Phase B)
 
 class QueuedJob(Base):

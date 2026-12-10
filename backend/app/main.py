@@ -82,7 +82,9 @@ app.middleware("http")(auth.auth_middleware)
 # (e.g. the Cloudflare Pages address in server mode)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"] + config.ALLOWED_ORIGINS,
+    # Server mode: only the addresses in CLIPPILOT_ALLOWED_ORIGINS (e.g. the
+    # Cloudflare Pages site). Desktop mode: also the Vite dev server.
+    allow_origins=([] if config.AUTH_ENABLED else ["http://localhost:5173", "http://127.0.0.1:5173"]) + config.ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

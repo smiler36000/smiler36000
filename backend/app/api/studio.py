@@ -385,9 +385,13 @@ def package_zip(package_id: int, db: Session = Depends(get_db)):
 
 @router.post("/packages/{package_id}/open")
 def open_package_folder(package_id: int, db: Session = Depends(get_db)):
-    """Open the folder in Windows Explorer (local app only)."""
+    """Open the folder in Windows Explorer. Desktop app on Windows only: on a
+    server the folder is on another computer, so use "Download .zip"."""
+    from app import config
     p = _package(db, package_id)
     if not p.folder or not os.path.isdir(p.folder):
         raise HTTPException(status_code=404, detail="The package folder no longer exists.")
+    if config.AUTH_ENABLED or not hasattr(os, "startfile"):
+        raise HTTPException(status_code=409, detail="The folder is on the server, so it can't be opened here. Use Download .zip instead.")
     os.startfile(p.folder)  # noqa: S606 - local desktop app, path comes from our own DB
     return {"opened": True}

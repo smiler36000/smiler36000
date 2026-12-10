@@ -1,6 +1,6 @@
 """Optional local language model for titles, descriptions and hashtags.
 
-Runtime: llama.cpp's llama-server.exe (official ggml-org build, CPU only)
+Runtime: llama.cpp's llama-server (official ggml-org build, CPU only; llama-server.exe on Windows)
 Model:   Qwen2.5-1.5B-Instruct, Q4_K_M GGUF (Apache-2.0), ~1.1 GB
 Both live in ClipPilotData/models/llm on D:. If either is missing,
 available() is False and the app uses the offline generator only.
@@ -54,8 +54,19 @@ USER_TEMPLATE = (
 
 
 def server_exe() -> Optional[Path]:
-    found = sorted(LLM_DIR.glob("runtime-*/llama-server.exe"))
-    return found[-1] if found else None
+    """llama.cpp's server: CLIPPILOT_LLAMA_SERVER, else the newest runtime-*
+    folder next to the model (Windows: llama-server.exe), else one on PATH."""
+    import os
+    import shutil
+    from app.config import EXE
+    env = os.environ.get("CLIPPILOT_LLAMA_SERVER", "").strip().strip('"')
+    if env:
+        return Path(env) if Path(env).is_file() else None
+    found = sorted(LLM_DIR.glob(f"runtime-*/llama-server{EXE}"))
+    if found:
+        return found[-1]
+    on_path = shutil.which("llama-server")
+    return Path(on_path) if on_path else None
 
 
 def available() -> bool:

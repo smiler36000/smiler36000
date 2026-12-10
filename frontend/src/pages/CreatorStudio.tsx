@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { ZipLink } from "../components/ZipLink"
+import { useAuth } from "../components/auth"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import {
   AlertCircle, Brain, Captions as CaptionsIcon, CheckCircle2, Clapperboard, Copy, Crop, Download, Eye, FileArchive, FolderOpen,
@@ -383,6 +384,7 @@ const FramingPanel = ({ state, onState }: { state: StudioState; onState: (s: Stu
 
 const ExportPanel = ({ state, options, captionOptions }: { state: StudioState; options: StudioOptions; captionOptions: CaptionOptions | null }) => {
   const navigate = useNavigate()
+  const auth = useAuth()
   const [preset, setPreset] = useState<PackagePreset>(state.clip.duration <= 180 ? "shorts" : "standard")
   const [reframe, setReframe] = useState<ReframeMode>(state.reframe_x != null ? "manual" : "auto")
   const [burn, setBurn] = useState(true)
@@ -543,9 +545,10 @@ const ExportPanel = ({ state, options, captionOptions }: { state: StudioState; o
                   </ul>
                   <div className="flex flex-wrap gap-2 mt-2">
                     <ZipLink spec={{ package_id: p.id }} href={api.studioPackageZipUrl(p.id)} className="text-xs text-purple-300 hover:text-white"><span className="inline-flex items-center gap-1 cursor-pointer"><FileArchive className="w-3.5 h-3.5" /> Download .zip</span></ZipLink>
+{!auth.enabled && (
                     <button type="button" onClick={() => api.studioOpenPackage(p.id).catch((e) => setError(errorMessage(e)))} className="inline-flex items-center gap-1 text-xs text-purple-300 hover:text-white">
                       <FolderOpen className="w-3.5 h-3.5" /> Open folder
-                    </button>
+                    </button>)}
                   </div>
                 </>
               )}

@@ -38,19 +38,9 @@ MIN_READABLE_PX = 64          # text smaller than this at 1280 wide is hard to r
 MAX_WORDS_ADVISED = 6
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-_FONT_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-FONTS = {
-    "Impact": "impact.ttf",
-    "Arial Black": "ariblk.ttf",
-    "Segoe UI Black": "seguibl.ttf",
-    "Segoe UI Bold": "segoeuib.ttf",
-    "Bahnschrift": "bahnschrift.ttf",
-    "Arial Bold": "arialbd.ttf",
-    "Verdana Bold": "verdanab.ttf",
-    "Georgia Bold": "georgiab.ttf",
-    "Trebuchet Bold": "trebucbd.ttf",
-    "Comic Sans Bold": "comicbd.ttf",
-}
+# Fonts: Windows ones on Windows, free stand-ins on a Linux server (app/services/fonts.py)
+from app.services import fonts as _fonts  # noqa: E402
+FONTS = {name: files[0] for name, files in _fonts.THUMBNAIL_FONTS.items()}
 
 STYLES = {
     "bold": "Bold & dramatic",
@@ -67,16 +57,12 @@ class ThumbnailError(ValueError):
 
 
 def available_fonts() -> List[str]:
-    return [name for name, f in FONTS.items() if (_FONT_DIR / f).is_file()]
+    return _fonts.thumbnail_font_names()
 
 
 def _font(name: str, size: int):
     from PIL import ImageFont
-    f = FONTS.get(name) or FONTS["Arial Black"]
-    path = _FONT_DIR / f
-    if not path.is_file():
-        path = _FONT_DIR / "arialbd.ttf"
-    return ImageFont.truetype(str(path), max(8, int(size)))
+    return ImageFont.truetype(_fonts.thumbnail_font_file(name), max(8, int(size)))
 
 
 def _rgb(hex_color: Optional[str], default=(255, 255, 255)):

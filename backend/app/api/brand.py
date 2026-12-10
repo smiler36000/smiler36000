@@ -21,7 +21,8 @@ from fastapi.responses import FileResponse
 from app.api.auth import current_user
 from app.services import brand as store
 from app.services.accounts import CurrentUser
-from app.settings_store import load_settings, save_settings
+from app.config import AUTH_ENABLED
+from app.settings_store import load_server_settings, load_settings, save_settings, save_user_prefs
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["brand"])
@@ -75,9 +76,12 @@ def delete_kit(kit_id: str, user: CurrentUser = Depends(current_user)):
         store.delete_kit(kit_id)
     except KeyError:
         raise _not_found()
-    s = load_settings()
-    if s.brand_kit_id == kit_id:               # don't leave a dangling default
-        save_settings(s.model_copy(update={"brand_kit_id": None}))
+    # don't leave a dangling default (yours, or the server-wide starting one)
+    if load_settings().brand_kit_id == kit_id and AUTH_ENABLED:
+        save_user_prefs(user.id, {"brand_kit_id": None})
+    server = load_server_settings()
+    if server.brand_kit_id == kit_id:
+        save_settings(server.model_copy(update={"brand_kit_id": None}))
     return {"deleted": kit_id}
 
 

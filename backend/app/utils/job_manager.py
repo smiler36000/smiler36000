@@ -313,6 +313,9 @@ class JobManager:
             logger.info(f"Running {kind} job {item_id} (attempt {attempt} of {max_attempts})")
             if spec is None:
                 raise RuntimeError(f"Unknown job kind: {kind}")
+            from app.settings_store import set_settings_owner
+            owner = self._running.get(row_id, (None, None, None, None))[2]
+            set_settings_owner(owner)        # the job uses its owner's preferences (server mode)
             spec.runner(item_id, cancel)
         except Exception as e:   # runners record their own failures; this is a safety net
             logger.exception(f"Unhandled error in {kind} job {item_id}")
