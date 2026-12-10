@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ZipLink } from "../components/ZipLink"
 import { Link } from "react-router-dom"
 import {
   AlertCircle, Check, CheckSquare, Copy, Download, Film, FolderOpen, Hash, ImageIcon, Loader2, Package, Pencil,
@@ -200,7 +201,7 @@ const ClipCard = ({
             title={clip.description ? undefined : "No description saved for this clip"}
             onClick={async () => flash((await copy(clip.description)) ? "Description copied" : "Couldn't copy")}>Description</Button>
           {clip.package ? (
-            <a href={clip.package.zip_url} download><Button size="sm" variant="ghost" leftIcon={<Package className="w-3.5 h-3.5" />}>YouTube package</Button></a>
+            <ZipLink spec={{ package_id: clip.package.id }} href={clip.package.zip_url}><Button size="sm" variant="ghost" leftIcon={<Package className="w-3.5 h-3.5" />}>YouTube package</Button></ZipLink>
           ) : (
             <Button size="sm" variant="ghost" leftIcon={busy === "package" || clip.package_active ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Package className="w-3.5 h-3.5" />}
               disabled={!!busy || clip.package_active} onClick={packageNow}>{clip.package_active ? "Packaging…" : "YouTube package"}</Button>
@@ -330,7 +331,7 @@ export const Export = () => {
         }
         actions={
           <>
-            <a href={api.galleryZipUrl({ completed: true })} download><Button variant="secondary" leftIcon={<Download className="w-4 h-4" />} disabled={!data?.counts.completed}>Download all exported clips</Button></a>
+            <ZipLink spec={data?.counts.completed ? { completed: true } : null} href={api.galleryZipUrl({ completed: true })}><Button variant="secondary" leftIcon={<Download className="w-4 h-4" />} disabled={!data?.counts.completed}>Download all exported clips</Button></ZipLink>
             <Button variant="outline" onClick={openBatch}>Batch export with options</Button>
           </>
         }
@@ -364,9 +365,9 @@ export const Export = () => {
           {selected.size > 0 && <Button size="sm" variant="ghost" onClick={() => setSelected(new Set())}>Clear</Button>}
           <span className="w-px h-5 bg-white/10 mx-1" />
           <Button size="sm" variant="primary" leftIcon={bulkBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Film className="w-3.5 h-3.5" />} disabled={!selected.size || bulkBusy} onClick={() => exportMany(selClips.map((c) => c.id))}>Export selected</Button>
-          <a href={selected.size ? api.galleryZipUrl({ clipIds: selClips.map((c) => c.id) }) : undefined} download>
+          <ZipLink spec={selected.size ? { clip_ids: selClips.map((c) => c.id) } : null} href={selected.size ? api.galleryZipUrl({ clipIds: selClips.map((c) => c.id) }) : undefined}>
             <Button size="sm" variant="secondary" leftIcon={<Download className="w-3.5 h-3.5" />} disabled={!selClips.some((c) => c.files.some((f) => f.file_exists) || c.thumbnail_url || c.hashtags.length)}>Download selected (zip)</Button>
-          </a>
+          </ZipLink>
           <Button size="sm" variant="secondary" leftIcon={<Sparkles className="w-3.5 h-3.5" />} disabled={!selected.size || !!thumbTask}
             onClick={() => makeThumbs(selClips.filter((c) => !c.thumbnail_url).map((c) => c.id))}>Thumbnails for selected</Button>
           <Button size="sm" variant="secondary" leftIcon={<Film className="w-3.5 h-3.5" />} disabled={bulkBusy || !allClips.some((c) => c.status === "ready")}
@@ -430,7 +431,7 @@ const ProjectSection = ({ p, collapsed, onCollapse, selected, toggle, selectMany
             <Button size="sm" variant="ghost" leftIcon={<Film className="w-3.5 h-3.5" />} onClick={() => exportMany(p.clips.filter((c) => c.status !== "processing").map((c) => c.id))}>Export all clips</Button>
             <Button size="sm" variant="ghost" leftIcon={<Sparkles className="w-3.5 h-3.5" />} disabled={!!thumbTask || p.clips.every((c) => c.thumbnail_url)}
               onClick={() => makeThumbs(p.clips.filter((c) => !c.thumbnail_url).map((c) => c.id))}>Missing thumbnails</Button>
-            <a href={api.galleryZipUrl({ projectId: p.id })} download><Button size="sm" variant="ghost" leftIcon={<Hash className="w-3.5 h-3.5" />}>All project assets (zip)</Button></a>
+            <ZipLink spec={{ project_id: p.id }} href={api.galleryZipUrl({ projectId: p.id })}><Button size="sm" variant="ghost" leftIcon={<Hash className="w-3.5 h-3.5" />}>All project assets (zip)</Button></ZipLink>
           </div>
         )}
       </div>

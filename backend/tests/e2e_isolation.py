@@ -217,12 +217,19 @@ def run():
     st, kit = alice.json("POST", "/api/brand", {"name": f"{MARK} kit"})
     check(st == 200, "alice creates a brand kit")
     kit_id = kit["id"]
+    st, z = alice.json("POST", "/api/gallery/zip-jobs", {"clip_ids": [clip_id]})
+    check(st == 200, f"alice prepares a .zip ({st})")
+    zip_id = z["id"]
+    for _ in range(60):
+        if alice.json("GET", f"/api/gallery/zip-jobs/{zip_id}")[1].get("status") == "completed":
+            break
+        time.sleep(1)
 
     # positive controls: alice can reach her own things
     for path in (f"/api/projects/{pid}", f"/api/clips/{clip_id}", f"/api/media/videos/{vid_id}",
                  f"/api/exports/{export_id}/download", f"/api/studio/packages/{pkg_id}", f"/api/assistant/sessions/{sid}",
                  f"/api/gallery/tasks/{task_id}", f"/api/sources/url/imports/{import_id}", f"/api/brand/{kit_id}",
-                 f"/api/media/sections/{seg_id}"):
+                 f"/api/media/sections/{seg_id}", f"/api/gallery/zip-jobs/{zip_id}/download"):
         st, _ = alice.req("GET" if not path.startswith("/api/brand/") else "PUT", path,
                           body={} if path.startswith("/api/brand/") else None)
         check(200 <= st < 300, f"alice can open her own {path} ({st})")
@@ -237,7 +244,7 @@ def run():
     ids = {"project_id": pid, "clip_id": clip_id, "export_id": export_id, "video_id": vid_id, "job_id": job_id,
            "segment_id": seg_id, "import_id": import_id, "kit_id": kit_id, "package_id": pkg_id, "sid": sid,
            "task_id": task_id, "user_id": alice_uid, "invite_id": 1, "fmt": "srt", "slot": "logo",
-           "name": "metadata.txt", "upload_id": "abc", "n": 1}
+           "name": "metadata.txt", "upload_id": "abc", "n": 1, "zip_id": zip_id}
     swept, odd = 0, []
     for path, methods in routes():
         if "{" not in path or "full_path" in path:

@@ -22,6 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 
 from app.config import UPLOADS_DIR, MAX_VIDEO_SIZE, SUPPORTED_VIDEO_EXTENSIONS
+from app.services import quotas
 from app.database import get_db, Project, Video
 from app.api.projects import unique_project_name, apply_source
 from app.services.sources.youtube import YouTubeLinkError, parse_youtube_url
@@ -87,13 +88,28 @@ async def upload_video(
     part_path = str(UPLOADS_DIR / f"{name}.part{file_ext}")
 
     # Stream to disk in chunks, enforcing the size limit as we go
+    # (server mode: the per-video limit and the user's storage quota)
+    uid = db.info.get("user_id")
+    max_size = quotas.max_upload_bytes(uid)
+    room = None
+    if quotas.applies_to(uid):
+        used = await run_in_threadpool(quotas.storage_used, uid, True)
+        room = quotas.storage_quota() - used
+        if room <= 0:
+            raise HTTPException(status_code=507, detail=(
+                f"Your storage is full ({quotas.fmt_size(used)} of {quotas.fmt_size(quotas.storage_quota())}). "
+                "Delete projects you no longer need, then try again."))
     size = 0
     try:
         with open(part_path, "wb") as out:
             while chunk := await file.read(CHUNK_SIZE):
                 size += len(chunk)
-                if size > MAX_VIDEO_SIZE:
-                    raise HTTPException(status_code=413, detail="File too large. Maximum size: 2 GB")
+                if size > max_size:
+                    raise HTTPException(status_code=413, detail=f"File too large. Maximum size: {quotas.upload_limit_text(uid)}")
+                if room is not None and size > room:
+                    raise HTTPException(status_code=507, detail=(
+                        f"This upload would go over your {quotas.fmt_size(quotas.storage_quota())} storage limit. "
+                        "Delete projects you no longer need, then try again."))
                 await run_in_threadpool(out.write, chunk)
         if size == 0:
             raise HTTPException(status_code=400, detail="The uploaded file is empty")
@@ -105,6 +121,7 @@ async def upload_video(
             raise HTTPException(status_code=400, detail=f"Not a readable video file: {e}")
         if not info.get("width"):
             raise HTTPException(status_code=400, detail="The file has no video stream")
+        quotas.check_video_duration(uid, info.get("duration") or 0)
         os.replace(part_path, storage_path)
     except BaseException:
         if os.path.exists(part_path):

@@ -75,6 +75,12 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
             raise yd.YouTubeRetrievalError("The downloaded file has no video stream.")
         if not probe.get("has_audio"):
             raise yd.YouTubeRetrievalError("The downloaded video has no audio track, so there's nothing to transcribe.")
+        from app.services import quotas
+        limit = quotas.max_video_seconds(imp.owner_id)
+        if limit and (probe.get("duration") or 0) > limit + 1:
+            raise yd.YouTubeRetrievalError(
+                f"This video is {quotas.fmt_minutes(probe['duration'] / 60)} long. Videos on this server can be up to "
+                f"{quotas.fmt_minutes(limit / 60)}.")
         if cancel.is_set():
             raise yd.RetrievalCancelled()
 
@@ -127,7 +133,7 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
                 process_options[job.id] = {"durations": {k: v for k, v in preset.items() if k != "label"}}
             if imp.analysis_options:
                 process_options[job.id] = {**process_options.get(job.id, {}), **imp.analysis_options}
-                job.options = dict(imp.analysis_options)
+            job.options = dict(process_options.get(job.id) or {}) or None   # survives a restart
             queued_job = job.id
         imp.status, imp.completed_at = "completed", utcnow()
         imp.message = (f"Retrieved the audio ({got / 1024 ** 2:.1f} MB); clip sections are fetched after analysis"
@@ -136,8 +142,11 @@ def run_url_import(import_id: int, cancel: threading.Event) -> None:
         db.commit()
         committed = True
         if queued_job:
-            from app.utils.job_manager import job_manager
-            job_manager.submit("process", queued_job)
+            from app.utils.job_manager import QueueRejected, job_manager
+            try:
+                job_manager.submit("process", queued_job)
+            except QueueRejected as e:     # a limit was reached: the job row shows why
+                logger.info(f"YouTube import {import_id}: analysis not queued: {e.detail}")
         logger.info(f"YouTube import {import_id}: {got} bytes -> project {project.id}")
     except yd.RetrievalCancelled:
         db.rollback()

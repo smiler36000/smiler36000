@@ -114,7 +114,7 @@ Gap 1 is the largest change and the riskiest. It touches almost every API file, 
 | Phase | What | Where | Changes hosting? |
 |---|---|---|---|
 | **A** ✅ | **Done 2026-12-09** (branch `feature/accounts`, see `ACCOUNTS.md`): accounts, sessions, invite-only sign-up, admin CLI and page, per-user data on all 13 tables, per-user brand kits, admin-only server settings; 195 unit tests + live two-user test pass; desktop mode unchanged | This PC | No |
-| **B** | Persistent job queue with retries, fairness and CPU/RAM limits; ZIP as a job; quotas, rate limits, upload limits; friendly error and "server unavailable" screens | This PC | No |
+| **B** ✅ | **Done 2026-12-10** (branch `feature/phase-b-queue-quotas`, see `QUEUE_AND_LIMITS.md`): persistent fair job queue with retries, resume after restart, CPU/RAM-aware workers; .zip as a background job; upload, storage, daily-minutes, queue and request-rate limits; usage panel; "server unavailable" banner. 222 unit tests + live limits and isolation tests pass; desktop mode unchanged | This PC | No |
 | **C** | Linux compatibility: free fonts, binary names, memory meter, `VITE_API_BASE`, CORS, settings split | This PC | No |
 | **D** | Production config: systemd, Caddy, env-file template, backup/restore scripts, deploy script, beginner step-by-step guide | Files in the repo | No |
 | **E** | Production-like test on Linux: install Ubuntu in WSL2 **on D:** (a free ~1 GB download, needs your OK), run the full test suite plus multi-user, quota and abuse tests with production settings | This PC | No |

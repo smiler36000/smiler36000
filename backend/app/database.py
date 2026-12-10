@@ -346,6 +346,46 @@ class Invite(Base):
     revoked = Column(Boolean, nullable=False, default=False)
 
 
+# ---------------------------------------------------------------- job queue (Phase B)
+
+class QueuedJob(Base):
+    """One piece of background work. Kept in the database so queued work
+    survives a restart and can be shared fairly between users. Internal:
+    never returned to users as-is (see app.utils.job_manager)."""
+    __tablename__ = "job_queue"
+
+    id = Column(Integer, primary_key=True)
+    lane = Column(String(20), nullable=False, index=True)      # heavy | import | light
+    kind = Column(String(40), nullable=False)                  # process, export, url_import, zip...
+    item_id = Column(Integer, nullable=False)
+    owner_id = Column(Integer, nullable=True, index=True)
+    status = Column(String(20), nullable=False, default="queued", index=True)  # queued/running/done/failed/cancelled
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=1)
+    run_after = Column(DateTime(timezone=True), nullable=True)  # retry back-off
+    last_error = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    finished_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class ZipJob(Base):
+    """A .zip of finished files, built in the background (server mode)."""
+    __tablename__ = "zip_jobs"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, nullable=True, index=True)
+    spec = Column(JSON, nullable=False)                        # what to put in it
+    label = Column(String(200), nullable=False, default="clippilot")
+    status = Column(String(20), nullable=False, default="pending")   # pending/processing/completed/failed/cancelled
+    progress = Column(Integer, nullable=False, default=0)
+    message = Column(Text, nullable=True)
+    path = Column(String(1024), nullable=True)
+    size = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30},
@@ -424,6 +464,7 @@ def _criteria(uid):
             select(AssistantSession.id).where(AssistantSession.owner_id == uid)), include_aliases=True),
         with_loader_criteria(AssistantTask, lambda c: c.owner_id == uid, include_aliases=True),
         with_loader_criteria(UrlImport, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(ZipJob, lambda c: c.owner_id == uid, include_aliases=True),
     ]
 
 
@@ -436,7 +477,7 @@ def _owner_filter(state):
         state.statement = state.statement.options(*_criteria(uid))
 
 
-_OWNED = ("Project", "AssistantSession", "AssistantTask", "UrlImport")
+_OWNED = ("Project", "AssistantSession", "AssistantTask", "UrlImport", "ZipJob")
 
 
 @event.listens_for(Session, "before_flush")

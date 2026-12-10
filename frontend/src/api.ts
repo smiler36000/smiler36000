@@ -438,6 +438,21 @@ export interface InviteRow {
   created_at: string | null; expires_at: string | null; used_by: string | null; used_at: string | null
 }
 
+// ---------------------------------------------------------------- usage & queue (server mode)
+export interface QueueJob { kind: string; item_id: number; state: "running" | "waiting"; position: number; eta_seconds: number }
+export interface Usage {
+  limits_enabled: boolean
+  storage_used: number; storage_quota: number | null
+  processing_minutes_today: number; processing_minutes_limit: number | null; resets_at: string
+  jobs: QueueJob[]; jobs_active: number; max_queued_jobs: number | null
+  max_upload_bytes: number; max_video_minutes: number | null; whisper_models: string[] | null; heavy_workers: number
+}
+export interface ZipSpec { clip_ids?: number[]; project_id?: number; completed?: boolean; videos_only?: boolean; package_id?: number }
+export interface ZipJobInfo {
+  id: number; label: string; status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "expired"
+  progress: number; message: string | null; size: number | null; download_url: string | null
+}
+
 export class ApiError extends Error {
   status: number
   constructor(status: number, message: string) {
@@ -451,6 +466,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     res = await fetch(path, init)
   } catch {
+    window.dispatchEvent(new Event("clippilot:offline"))
     throw new ApiError(0, "Cannot reach the ClipPilot backend. Is it running on port 8000?")
   }
   const text = await res.text()
@@ -461,6 +477,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     /* non-JSON body */
   }
   if (!res.ok) {
+    // The server is down or restarting: show the "can't reach the server" banner
+    if (res.status === 502 || res.status === 503 || res.status === 504) window.dispatchEvent(new Event("clippilot:offline"))
     // Server mode: the session ended (signed out elsewhere, expired, disabled)
     if (res.status === 401 && !path.startsWith("/api/auth/")) window.dispatchEvent(new Event("clippilot:signed-out"))
     const detail = data?.detail
@@ -786,6 +804,9 @@ export const errorMessage = (err: unknown) => (err instanceof Error ? err.messag
 export const api = {
   health: () => request<{ status: string }>("/api/health"),
   authStatus: () => request<AuthStatus>("/api/auth/status"),
+  usage: () => request<Usage>("/api/auth/usage"),
+  createZipJob: (spec: ZipSpec) => request<ZipJobInfo>("/api/gallery/zip-jobs", json("POST", spec)),
+  zipJob: (id: number) => request<ZipJobInfo>(`/api/gallery/zip-jobs/${id}`),
   login: (username: string, password: string) =>
     request<{ user: AuthUser }>("/api/auth/login", json("POST", { username, password })),
   register: (invite_code: string, username: string, password: string) =>

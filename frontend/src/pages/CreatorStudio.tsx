@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
+import { ZipLink } from "../components/ZipLink"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import {
   AlertCircle, Brain, Captions as CaptionsIcon, CheckCircle2, Clapperboard, Copy, Crop, Download, Eye, FileArchive, FolderOpen,
@@ -541,7 +542,7 @@ const ExportPanel = ({ state, options, captionOptions }: { state: StudioState; o
                     ))}
                   </ul>
                   <div className="flex flex-wrap gap-2 mt-2">
-                    <a href={api.studioPackageZipUrl(p.id)} className="inline-flex items-center gap-1 text-xs text-purple-300 hover:text-white"><FileArchive className="w-3.5 h-3.5" /> Download .zip</a>
+                    <ZipLink spec={{ package_id: p.id }} href={api.studioPackageZipUrl(p.id)} className="text-xs text-purple-300 hover:text-white"><span className="inline-flex items-center gap-1 cursor-pointer"><FileArchive className="w-3.5 h-3.5" /> Download .zip</span></ZipLink>
                     <button type="button" onClick={() => api.studioOpenPackage(p.id).catch((e) => setError(errorMessage(e)))} className="inline-flex items-center gap-1 text-xs text-purple-300 hover:text-white">
                       <FolderOpen className="w-3.5 h-3.5" /> Open folder
                     </button>

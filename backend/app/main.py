@@ -22,7 +22,8 @@ from app.config import PROJECT_ROOT
 from app.database import init_db
 from app.api import auth, projects, upload, process, clips, exports, health, media, settings, sources, history, brand, studio, assistant, gallery
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
-from app.utils.job_manager import import_manager, job_manager
+from app.utils.job_manager import import_manager, job_manager, light_manager
+from app.services import quotas
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -45,14 +46,23 @@ init_db()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    recover_interrupted_jobs()
-    clean_leftover_files()
     register_jobs()
-    job_manager.start()
-    import_manager.start()
+    quotas.install()
+    # Server mode picks up queued and interrupted work again; desktop mode
+    # marks it failed, as before (CLIPPILOT_RESUME_JOBS overrides).
+    resumed = []
+    for manager in (job_manager, import_manager, light_manager):
+        resumed += manager.recover(config.RESUME_JOBS)
+    recover_interrupted_jobs(resumed)
+    clean_leftover_files()
+    from app.services import zips
+    zips.expire_on_start()
+    for manager in (job_manager, import_manager, light_manager):
+        manager.start()
+        manager.refresh_messages()
     yield
-    import_manager.stop()
-    job_manager.stop()
+    for manager in (light_manager, import_manager, job_manager):
+        manager.stop()
 
 
 app = FastAPI(
@@ -62,6 +72,9 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Per-user request rate limit (server mode). Registered first so it runs
+# after auth_middleware has worked out who is asking.
+app.middleware("http")(quotas.rate_limit_middleware)
 # Who is making each /api request (desktop owner, or the signed-in user)
 app.middleware("http")(auth.auth_middleware)
 
