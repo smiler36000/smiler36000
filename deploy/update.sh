@@ -16,6 +16,8 @@ BRANCH="${1:-main}"
 export PATH="/opt/node/bin:$PATH"
 
 cd "$APP_DIR"
+# install.sh makes the scripts executable; don't let git count that as a local change
+git config core.fileMode false
 OLD="$(git rev-parse HEAD)"
 
 say "Backing up first"
@@ -42,6 +44,7 @@ rollback() {
     trap - ERR
     warn "Update failed; going back to $(git -C "$APP_DIR" log -1 --format='%h' "$OLD")"
     git -C "$APP_DIR" checkout --quiet -B "$BRANCH" "$OLD"
+    chmod 755 "$APP_DIR"/deploy/*.sh
     (build) || warn "Rebuilding the previous version failed too."
     systemctl restart "$SERVICE"
     if wait_healthy 120; then warn "Back on the previous version; ClipPilot is running."
@@ -51,6 +54,7 @@ rollback() {
 
 git checkout --quiet "$BRANCH" 2>/dev/null || git checkout --quiet -b "$BRANCH" "origin/$BRANCH"
 git merge --ff-only --quiet "origin/$BRANCH" || die "Local changes on the server block the update (git status shows them). Nothing changed."
+chmod 755 "$APP_DIR"/deploy/*.sh
 trap rollback ERR
 build
 

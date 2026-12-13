@@ -7,6 +7,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.services.ai.categories import categorise  # noqa: E402
+from app.services.fonts import caption_family  # noqa: E402
 from app.services.video.subtitles import FONTS, CaptionOptions, build_ass  # noqa: E402
 
 
@@ -30,11 +31,13 @@ class FontTests(unittest.TestCase):
     def test_font_used_and_validated(self):
         words = [{"word": "Hi", "start": 0, "end": 0.5}]
         ass = build_ass(0, 1, 720, 1280, words=words, options={"style": "clean", "font": "Impact"})
-        self.assertIn("Style: Caption,Impact,", ass)
+        # Windows writes "Impact"; Linux writes its free stand-in ("Anton")
+        self.assertIn(f"Style: Caption,{caption_family('Impact')},", ass)
         self.assertIsNone(CaptionOptions.from_dict({"font": "../../evil"}).font)
         self.assertIsNone(CaptionOptions.from_dict({}).font)
-        self.assertIn("Style: Caption,Arial Black,", build_ass(0, 1, 720, 1280, words=words, options={"style": "bold"}))
-        self.assertIn("Arial", FONTS)
+        self.assertIn(f"Style: Caption,{caption_family('Arial Black')},",
+                      build_ass(0, 1, 720, 1280, words=words, options={"style": "bold"}))
+        self.assertIn("Arial" if os.name == "nt" else "Anton", FONTS)
 
 
 if __name__ == "__main__":

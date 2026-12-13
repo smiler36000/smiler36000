@@ -114,6 +114,9 @@ if [ ! -d "$APP_DIR/.git" ]; then
 else
     ok "Code already in $APP_DIR (update it with deploy/update.sh)"
 fi
+# The scripts must be executable; git shouldn't count that as a local change
+# (it would block later updates of these files).
+git -C "$APP_DIR" config core.fileMode false
 chmod 755 "$APP_DIR"/deploy/*.sh
 
 say "Installing Python packages (a few minutes)"

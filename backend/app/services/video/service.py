@@ -597,8 +597,12 @@ def render_clip(
                     src = f"[{idx}:a]{norm}"
                 else:
                     src = "anullsrc=r=48000:cl=stereo,"
+                # Pad/trim by sample count, not timestamps: some FFmpeg versions'
+                # loudnorm (6.1) leaves timestamps ahead of the samples, which made a
+                # timestamp-based trim cut the bumper short and the clip's audio early.
+                n = int(round(d * 48000))
                 graph_parts.append(f"{src}aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                                   f"apad,atrim=duration={d:.3f},asetpts=PTS-STARTPTS[{slot}a]")
+                                   f"apad=whole_len={n},atrim=end_sample={n},asetpts=N/SR/TB[{slot}a]")
             pieces[slot] = (f"[{slot}v]", f"[{slot}a]" if need_audio else "")
         graph_parts.append(f"{label}fps={fps_out},format=yuv420p[mainv]")
         if need_audio:
