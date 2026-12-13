@@ -259,3 +259,25 @@ ZIP_KEEP_HOURS = _env_num("CLIPPILOT_ZIP_KEEP_HOURS", 24)
 URL_IMPORT = os.environ.get("CLIPPILOT_URL_IMPORT", "admin").strip().lower()
 if URL_IMPORT not in ("admin", "everyone", "off"):
     URL_IMPORT = "admin"
+
+
+# ---------------------------------------------------------------- YouTube publishing
+# Official YouTube Data API v3 + Google OAuth 2.0 (see YOUTUBE_STUDIO.md).
+# The client id and secret come from the user's own Google Cloud project;
+# without them the Publishing page explains how to set it up.
+GOOGLE_CLIENT_ID = os.environ.get("CLIPPILOT_GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("CLIPPILOT_GOOGLE_CLIENT_SECRET", "").strip()
+# Address people use to open ClipPilot; the OAuth redirect URI is built from it
+# (desktop: http://127.0.0.1:8000, server: https://<ip-with-dashes>.sslip.io)
+PUBLIC_URL = (os.environ.get("CLIPPILOT_PUBLIC_URL", "").strip().rstrip("/") or "http://127.0.0.1:8000")
+YOUTUBE_REDIRECT_PATH = "/api/youtube/oauth/callback"
+# Uploads at the same time (whole server)
+YOUTUBE_MAX_UPLOADS = max(1, int(_env_num("CLIPPILOT_YOUTUBE_MAX_UPLOADS", 2 if AUTH_ENABLED else 1)))
+# Google's default per-project limits (raise only after Google grants more)
+YOUTUBE_DAILY_UPLOADS = int(_env_num("CLIPPILOT_YOUTUBE_DAILY_UPLOADS", 100))
+YOUTUBE_DAILY_UNITS = int(_env_num("CLIPPILOT_YOUTUBE_DAILY_UNITS", 10000))
+# Encryption key for stored Google tokens (base64, 32 bytes). Generated into
+# ClipPilotData/secrets/token.key when not set.
+TOKEN_KEY = os.environ.get("CLIPPILOT_TOKEN_KEY", "").strip()
+SECRETS_DIR = CLIPPILOT_STORAGE / "secrets"
+YOUTUBE_DIR = CLIPPILOT_STORAGE / "youtube"         # copies of thumbnails sent with each publication

@@ -19,6 +19,8 @@ import {
   LogOut,
   WifiOff,
   UserCircle2,
+  SquarePlay,
+  ListChecks,
 } from "lucide-react"
 import { Button, cx } from "./ui"
 import { api, apiUrl, formatBytes } from "../api"
@@ -142,6 +144,8 @@ const NAV: { group: string; items: { label: string; icon: React.ElementType; pat
       { label: "Thumbnails", icon: ImageIcon, path: "/thumbnails" },
       { label: "Creator Studio", icon: Clapperboard, path: "/studio" },
       { label: "Exports", icon: Download, path: "/export" },
+      { label: "Publish to YouTube", icon: SquarePlay, path: "/publish" },
+      { label: "Publishing history", icon: ListChecks, path: "/youtube-history" },
     ],
   },
   {

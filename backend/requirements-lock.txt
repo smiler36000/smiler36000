@@ -2,8 +2,10 @@ annotated-doc==0.0.6
 annotated-types==0.8.0
 anyio==4.16.0
 av==19.0.2
+cffi==2.1.1
 click==8.5.1
 colorama==0.4.6
+cryptography==51.0.1
 ctranslate2==4.9.0
 decorator==5.3.1
 fastapi==0.163.1
@@ -32,6 +34,7 @@ pillow==11.3.0
 platformdirs==4.14.5
 proglog==0.1.12
 protobuf==7.36.2
+pycparser==3.12
 pydantic==2.14.3
 pydantic_core==2.50.4
 python-dotenv==1.2.4

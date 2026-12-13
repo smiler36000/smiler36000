@@ -20,9 +20,9 @@ from fastapi.staticfiles import StaticFiles
 from app import config
 from app.config import PROJECT_ROOT
 from app.database import init_db
-from app.api import auth, projects, upload, process, clips, exports, health, media, settings, sources, history, brand, studio, assistant, gallery
+from app.api import auth, projects, upload, process, clips, exports, health, media, settings, sources, history, brand, studio, assistant, gallery, youtube
 from app.services.pipeline import clean_leftover_files, register_jobs, recover_interrupted_jobs
-from app.utils.job_manager import import_manager, job_manager, light_manager
+from app.utils.job_manager import import_manager, job_manager, light_manager, publish_manager
 from app.services import quotas
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -47,21 +47,24 @@ init_db()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     register_jobs()
+    from app.services.youtube import publisher
+    publisher.register_jobs()
     quotas.install()
     # Server mode picks up queued and interrupted work again; desktop mode
     # marks it failed, as before (CLIPPILOT_RESUME_JOBS overrides).
     resumed = []
-    for manager in (job_manager, import_manager, light_manager):
+    for manager in (job_manager, import_manager, light_manager, publish_manager):
         resumed += manager.recover(config.RESUME_JOBS)
     recover_interrupted_jobs(resumed)
+    publisher.recover_interrupted(resumed)
     clean_leftover_files()
     from app.services import zips
     zips.expire_on_start()
-    for manager in (job_manager, import_manager, light_manager):
+    for manager in (job_manager, import_manager, light_manager, publish_manager):
         manager.start()
         manager.refresh_messages()
     yield
-    for manager in (light_manager, import_manager, job_manager):
+    for manager in (publish_manager, light_manager, import_manager, job_manager):
         manager.stop()
 
 
@@ -104,6 +107,7 @@ app.include_router(brand.router, prefix="/api/brand", tags=["brand"])
 app.include_router(studio.router, prefix="/api/studio", tags=["studio"])
 app.include_router(assistant.router, prefix="/api/assistant", tags=["assistant"])
 app.include_router(gallery.router, prefix="/api/gallery", tags=["gallery"])
+app.include_router(youtube.router, prefix="/api/youtube", tags=["youtube"])
 app.include_router(history.router, prefix="/api", tags=["history"])
 app.include_router(health.router, prefix="/api", tags=["health"])
 

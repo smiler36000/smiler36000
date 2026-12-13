@@ -488,3 +488,13 @@ job_manager.ram_guard = True
 import_manager = JobManager("clippilot-import", lane="import")
 # .zip downloads built in the background (server mode)
 light_manager = JobManager("clippilot-light", lane="light")
+
+
+def _publish_slots() -> int:
+    from app import config
+    return config.YOUTUBE_MAX_UPLOADS
+
+
+# YouTube uploads (network-bound): limited so uploads don't saturate the
+# server's bandwidth or Google's per-minute limits; never block analysis.
+publish_manager = JobManager("clippilot-publish", lane="publish", slots=_publish_slots())

@@ -13,6 +13,8 @@ import { CreatorStudio } from "./pages/CreatorStudio"
 import { Assistant } from "./pages/Assistant"
 import { Thumbnails } from "./pages/Thumbnails"
 import { Account } from "./pages/Account"
+import { Publish } from "./pages/Publish"
+import { PublishHistory } from "./pages/PublishHistory"
 import { AuthGate } from "./components/auth"
 
 function App() {
@@ -34,6 +36,8 @@ function App() {
           <Route path="/assistant" element={<Assistant />} />
           <Route path="/thumbnails" element={<Thumbnails />} />
           <Route path="/account" element={<Account />} />
+          <Route path="/publish" element={<Publish />} />
+          <Route path="/youtube-history" element={<PublishHistory />} />
         </Routes>
       </Layout>
       </AuthGate>

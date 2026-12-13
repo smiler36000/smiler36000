@@ -28,7 +28,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 COOKIE = "cp_session"
-PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout"}
+PUBLIC_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/register", "/api/auth/logout",
+                # Google's redirect: reachable without a cookie only to show a friendly
+                # "sign in first" page; the handler requires the user who started it
+                "/api/youtube/oauth/callback"}
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 _owner: Optional[CurrentUser] = None
 

@@ -1137,3 +1137,95 @@ export const formatBytes = (bytes: number) => {
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1)
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`
 }
+
+// ---------------------------------------------------------------- YouTube Publishing Studio
+export type YtPrivacy = "public" | "unlisted" | "private"
+export type YtPubStatus = "pending" | "uploading" | "completed" | "failed" | "cancelled"
+export type YtThumbStatus = "none" | "pending" | "uploaded" | "failed"
+
+export interface YtConnection {
+  id: number; channel_id: string; channel_title: string | null; channel_thumbnail: string | null
+  status: "active" | "needs_reconnect" | "disconnected"; privacy_locked: boolean; message: string | null
+  connected_at: string | null; channel_url: string
+}
+export interface YtQuota {
+  day: string; uploads_used: number; uploads_limit: number; uploads_left: number
+  units_used: number; units_limit: number; units_left: number; resets_at: string; note: string
+}
+export interface YtStatus {
+  configured: boolean; redirect_uri: string; scopes: string[]; connection: YtConnection | null; quota: YtQuota
+  max_parallel_uploads: number; categories: Record<string, string>; default_category: string
+  thumbnail_max_bytes: number; server_mode: boolean; setup_help: string | null
+}
+export interface YtPublication {
+  id: number; clip_id: number | null; project_id: number | null; project_name: string | null; batch_id: string | null
+  title: string; privacy: YtPrivacy; privacy_result: string | null; category_id: string; made_for_kids: boolean
+  status: YtPubStatus; progress: number; message: string | null; error_code: string | null
+  bytes_sent: number; bytes_total: number | null; resumable: boolean
+  video_id: string | null; video_url: string | null; studio_url: string | null; upload_status: string | null
+  thumbnail_status: YtThumbStatus; thumbnail_message: string | null; thumbnail_url: string | null; frame_url: string | null
+  channel_id: string; channel_title: string | null
+  created_at: string | null; started_at: string | null; completed_at: string | null
+  can_retry: boolean; can_retry_thumbnail: boolean; can_cancel: boolean
+}
+export interface YtLibraryClip {
+  id: number; project_id: number; project_name: string | null; title: string | null; publish_title: string | null
+  duration: number; created_at: string | null; score: number; frame_url: string
+  processing: { status: "rendered" | "rendering" | "failed" | "not_rendered" | "file_missing"; progress: number | null
+    files: { export_id: number; label: string; size: number; completed_at: string | null }[] }
+  thumbnail: { status: "chosen" | "design" | "none"; source: string | null; url: string | null; warnings: string[] }
+  draft_saved: boolean; privacy: YtPrivacy; youtube: YtPublication | null
+}
+export interface YtLibrary {
+  projects: { id: number; name: string; created_at: string | null }[]
+  clips: YtLibraryClip[]
+  connection: YtConnection | null
+}
+export interface YtThumb {
+  file: string; source: string; label: string; mime: string; width: number; height: number; size: number
+  warnings: string[]; url: string
+}
+export interface YtDraft {
+  title: string; description: string; hashtags: string[]; tags: string[]; category_id: string
+  privacy: YtPrivacy; made_for_kids: boolean; thumbnail: YtThumb | null; export_id: number | null
+  saved: boolean; updated_at: string | null
+  exports: { export_id: number; label: string; size: number; completed_at: string | null }[]
+  chosen_export_id: number | null
+  clip: { id: number; project_id: number; title: string | null; duration: number; has_design: boolean; frame_url: string }
+  local_ai_available: boolean; ai_status: string | null
+}
+export interface YtSuggestion {
+  source: "transcript"; titles: string[]; description: string; hashtags: string[]; tags: string[]
+  ai?: { titles: string[]; description: string; hashtags: string[] }; ai_status?: string | null; ai_note?: string
+}
+export interface YtPublishResult {
+  batch_id: string; queued: YtPublication[]
+  skipped: { clip_id: number; reason: string; publication_id?: number; video_id?: string }[]
+  quota_warning: string | null
+}
+
+export const youtubeApi = {
+  status: () => request<YtStatus>("/api/youtube/status"),
+  connect: () => request<{ url: string; redirect_uri: string }>("/api/youtube/connect", json("POST", { origin: window.location.origin })),
+  disconnect: () => request<{ disconnected: boolean; revoked_at_google: boolean }>("/api/youtube/disconnect", { method: "POST" }),
+  library: () => request<YtLibrary>("/api/youtube/library"),
+  draft: (clipId: number) => request<YtDraft>(`/api/youtube/clips/${clipId}/draft`),
+  saveDraft: (clipId: number, d: Partial<Pick<YtDraft, "title" | "description" | "hashtags" | "tags" | "category_id" | "privacy" | "made_for_kids" | "export_id">>) =>
+    request<YtDraft>(`/api/youtube/clips/${clipId}/draft`, json("PUT", d)),
+  suggest: (clipId: number, ai = false) => request<YtSuggestion>(`/api/youtube/clips/${clipId}/suggest`, json("POST", { ai })),
+  thumbCurrent: (clipId: number) => request<YtThumb>(`/api/youtube/clips/${clipId}/thumbnail/current`, { method: "POST" }),
+  thumbGenerate: (clipId: number, style: ThumbStyle) => request<YtThumb>(`/api/youtube/clips/${clipId}/thumbnail/generate`, json("POST", { style })),
+  thumbFrame: (clipId: number, frame: string) => request<YtThumb>(`/api/youtube/clips/${clipId}/thumbnail/frame`, json("POST", { frame })),
+  thumbUpload: (clipId: number, file: File) => {
+    const fd = new FormData()
+    fd.append("file", file)
+    return request<YtThumb>(`/api/youtube/clips/${clipId}/thumbnail/upload`, { method: "POST", body: fd })
+  },
+  thumbClear: (clipId: number) => request<{ cleared: boolean }>(`/api/youtube/clips/${clipId}/thumbnail`, { method: "DELETE" }),
+  frames: (clipId: number) => request<{ frames: StudioFrame[] }>(`/api/studio/clips/${clipId}/frames?count=8`),
+  publish: (clipIds: number[]) => request<YtPublishResult>("/api/youtube/publish", json("POST", { clip_ids: clipIds, confirm: true })),
+  publications: (batchId?: string) => request<YtPublication[]>(`/api/youtube/publications${batchId ? `?batch_id=${encodeURIComponent(batchId)}` : ""}`),
+  retry: (id: number) => request<YtPublication>(`/api/youtube/publications/${id}/retry`, { method: "POST" }),
+  retryThumbnail: (id: number) => request<YtPublication>(`/api/youtube/publications/${id}/retry-thumbnail`, { method: "POST" }),
+  cancel: (id: number) => request<{ cancelling: boolean }>(`/api/youtube/publications/${id}/cancel`, { method: "POST" }),
+}
