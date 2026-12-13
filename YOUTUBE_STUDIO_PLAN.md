@@ -16,7 +16,7 @@ Branch: `claude/youtube-publishing-studio-f21563`. Nothing is committed, merged,
 | Clip still frames | `/api/media/clips/{id}/thumbnail.jpg` | list thumbnails |
 | HTTP client | `httpx2` (already installed, in `requirements-lock.txt`) | Google calls; `MockTransport` in tests |
 
-No new pip/npm packages. `cryptography` is **not** installed; see "Token encryption" (AES-GCM is used automatically once it is).
+One new pip package, approved by the owner: `cryptography` (AES-256-GCM for stored tokens; see "Token encryption"). No new npm packages.
 
 ## Google facts checked against the docs (Dec 2026)
 

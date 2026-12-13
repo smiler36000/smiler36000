@@ -21,14 +21,16 @@ Changed:
 - `backend/tests/e2e_isolation.py`: YouTube data + routes; `CLIPPILOT_E2E_DATA` override for running from a worktree
 - `frontend/src/api.ts`, `App.tsx`, `components/layout.tsx`: types, client, routes, nav
 
-Not touched: `deploy/*`, the Linux install scripts, the WSL distro, `requirements*.txt`.
+- `backend/requirements.txt`, `backend/requirements-lock.txt`: `cryptography==51.0.1`, `cffi==2.1.1`, `pycparser==3.12`
+
+Not touched: `deploy/*`, the Linux install scripts, the WSL distro.
 
 ## Tests run
 
 | What | Result | Real or simulated |
 |---|---|---|
 | Full backend suite (`unittest discover -p "test_*.py"`) | 292 tests OK | includes the 45 YouTube tests, which use a **simulated** Google |
-| `tests/test_youtube_publish.py` after the AES-GCM change | 45 run, 44 OK, 1 skipped (AES-GCM test: `cryptography` not importable) | simulated |
+| `tests/test_youtube_publish.py` with `cryptography` installed | 45 OK, AES-GCM test included | simulated |
 | `tests/e2e_isolation.py` | ALL PASSED (68 checks; bob tried 93 route+method combinations with alice's ids, YouTube routes included) | real server in server mode; no Google calls |
 | `tsc --noEmit` | clean | real |
 | `npm run build` | built (only the existing chunk-size warning) | real |
@@ -45,7 +47,7 @@ Not touched: `deploy/*`, the Linux install scripts, the WSL distro, `requirement
 ## Remaining limitations / open points
 
 - **Not verified against real Google**: sign-in, upload, thumbnail acceptance, quota numbers, the private-lock behaviour. Everything Google-facing is tested only against a simulation built from the documentation.
-- **Token encryption**: `cryptography` was not importable from `backend\venv` on 2026-12-13. The other session started a `pip install cryptography` there, which had not finished after more than 5 minutes. The code uses AES-256-GCM (`v2:`) automatically when the package is present, and a standard-library encrypt-then-MAC scheme (`v1:`) otherwise; both stay readable. When the install completes: rerun `test_youtube_publish.py` (the skipped AES-GCM test then runs) and add `cryptography`, `cffi` and `pycparser` with their exact versions to `requirements.txt` / `requirements-lock.txt`. Until then the server install won't have the package and keeps using `v1:`.
+- **Token encryption**: AES-256-GCM (`v2:`) via `cryptography==51.0.1`, now pinned. The package vanished from `backend\venv` once between 2026-12-10 and 2026-12-13 (cause unknown) and was reinstalled. If it goes missing again, new tokens fall back to the standard-library `v1:` scheme, but tokens already stored as `v2:` can't be read until it's reinstalled (users would have to connect YouTube again).
 - **Spec vs deployment**: the original spec (section 11) mentions Cloudflare Pages. Phase C/D concluded the VM serves the frontend itself at `https://<ip>.sslip.io`, because Pages + a separate API address breaks sign-in cookies. The OAuth callback is on the backend origin, built from `CLIPPILOT_PUBLIC_URL`. With Pages you'd need a shared parent domain (`VITE_API_BASE`) and the redirect URI must still be the backend's.
 - **Testing-mode refresh tokens** expire after 7 days (per Google's OAuth docs); users then see "Connect again" until the app is published/verified.
 - **Quota is per Google Cloud project**, shared by all server users; there's no per-user YouTube upload cap yet (only the global daily counters and concurrency limit).

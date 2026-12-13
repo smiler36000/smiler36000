@@ -24,3 +24,6 @@ pydantic
 
 # CORS and HTTP
 python-multipart
+
+# Encryption of stored YouTube tokens (AES-256-GCM)
+cryptography
