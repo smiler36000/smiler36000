@@ -31,7 +31,8 @@ from typing import Optional
 logger = logging.getLogger(__name__)
 
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]{11}$")
-_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com",
+          "youtube-nocookie.com", "www.youtube-nocookie.com"}   # privacy-enhanced embeds
 _SHORT_HOSTS = {"youtu.be", "www.youtu.be"}
 
 OEMBED_URL = "https://www.youtube.com/oembed"
@@ -66,7 +67,7 @@ def parse_youtube_url(url: str) -> dict:
         raise YouTubeLinkError("That doesn't look like a valid link.")
     if parts.scheme not in ("http", "https"):
         raise YouTubeLinkError("Only http(s) YouTube links are supported.")
-    host = (parts.hostname or "").lower()
+    host = (parts.hostname or "").lower().rstrip(".")
     path = parts.path.rstrip("/")
     query = urllib.parse.parse_qs(parts.query)
 

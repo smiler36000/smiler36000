@@ -1091,19 +1091,29 @@ export const api = {
 }
 
 /** Poll `fn` every `ms` until `done` returns true. Returns a stop function. */
-export function poll<T>(fn: () => Promise<T>, onValue: (v: T) => void, done: (v: T) => boolean, onError: (e: unknown) => void, ms = 2000) {
+/** Calls ``fn`` every ``ms`` until ``done``.  ``maxErrors`` consecutive
+ * failures stop it and report the last one (1 = stop on the first error);
+ * a 404 always stops at once. */
+export function poll<T>(fn: () => Promise<T>, onValue: (v: T) => void, done: (v: T) => boolean, onError: (e: unknown) => void, ms = 2000, maxErrors = 1) {
   let stopped = false
+  let failures = 0
   let timer: ReturnType<typeof setTimeout>
   const tick = async () => {
     if (stopped) return
     try {
       const v = await fn()
       if (stopped) return
+      failures = 0
       onValue(v)
       if (done(v)) return
     } catch (e) {
       if (stopped) return
-      onError(e)
+      failures++
+      if (failures >= maxErrors || (e instanceof ApiError && e.status === 404)) {
+        onError(e)
+        return
+      }
+      timer = setTimeout(tick, ms * Math.min(failures + 1, 4))
       return
     }
     timer = setTimeout(tick, ms)

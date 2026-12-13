@@ -446,7 +446,12 @@ class JobManager:
                 if (item.message or "").startswith("Resuming after a server restart"):
                     msg = f"Resuming after a server restart. {msg}"
                 if item.message != msg:
-                    item.message = msg
+                    # Conditional UPDATE: the worker may have claimed this item
+                    # since it was read; never overwrite a running job's
+                    # progress message ("Downloading ...") with "Starting next".
+                    model = spec.model
+                    db.query(model).filter(model.id == item.id, model.status == spec.pending_status) \
+                        .update({model.message: msg}, synchronize_session=False)
                     changed = True
             if changed:
                 db.commit()
