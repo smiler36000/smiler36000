@@ -68,10 +68,18 @@ def studio_options():
         "caption_sizes": list(SIZES),
         "caption_outlines": list(OUTLINES),
         "framing_modes": ["auto", "center", "follow", "split", "manual"],
-        "publishing": {"available": False,
-                       "note": "Direct publishing isn't set up (no YouTube API connection). "
-                               "ClipPilot prepares a folder for you to upload manually."},
+        "publishing": _publishing_info(),
     }
+
+
+def _publishing_info() -> dict:
+    from app.services.youtube import google
+    if google.configured():
+        return {"available": True, "page": "/publish",
+                "note": "Publish finished clips to your YouTube channel from the Publish page."}
+    return {"available": False, "page": "/publish",
+            "note": "Direct publishing needs a Google OAuth client (see YOUTUBE_STUDIO.md). Until then, "
+                    "ClipPilot prepares a folder for you to upload manually."}
 
 
 @router.get("/clips/{clip_id}")

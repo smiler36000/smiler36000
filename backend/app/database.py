@@ -396,6 +396,100 @@ class ZipJob(Base):
     completed_at = Column(DateTime(timezone=True), nullable=True)
 
 
+# ---------------------------------------------------------------- YouTube publishing
+
+class YouTubeConnection(Base):
+    """A YouTube channel a ClipPilot user connected with Google OAuth.
+    Tokens are encrypted (app.services.youtube.crypto) and never leave the
+    backend. Kept after disconnecting (tokens wiped) so history still has
+    its channel name."""
+    __tablename__ = "youtube_connections"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, nullable=True, index=True)
+    channel_id = Column(String(64), nullable=False)
+    channel_title = Column(String(200), nullable=True)
+    channel_thumbnail = Column(String(500), nullable=True)
+    refresh_token_enc = Column(Text, nullable=True)
+    access_token_enc = Column(Text, nullable=True)
+    access_expires_at = Column(DateTime(timezone=True), nullable=True)
+    scopes = Column(Text, nullable=True)
+    status = Column(String(20), nullable=False, default="active")     # active | needs_reconnect | disconnected
+    # YouTube set a video we asked to be public/unlisted to private
+    privacy_locked = Column(Boolean, nullable=False, default=False)
+    message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+class YouTubeOAuthState(Base):
+    """One "Connect YouTube" attempt. Only a SHA-256 of the state is kept;
+    single use, expires after a few minutes, bound to the user who started it."""
+    __tablename__ = "youtube_oauth_states"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, nullable=True, index=True)
+    state_hash = Column(String(64), nullable=False, unique=True)
+    return_to = Column(String(300), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    used_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class YouTubePublication(Base):
+    """One clip sent (or being sent) to one YouTube channel. The unique
+    idempotency key (owner + channel + clip) means a clip is uploaded to a
+    channel at most once; a retry reuses the stored upload session / video id."""
+    __tablename__ = "youtube_publications"
+
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(Integer, nullable=True, index=True)
+    connection_id = Column(Integer, ForeignKey("youtube_connections.id"), nullable=False, index=True)
+    channel_id = Column(String(64), nullable=False)
+    clip_id = Column(Integer, nullable=True, index=True)        # no FK: history survives deleting the clip
+    project_id = Column(Integer, nullable=True)
+    export_id = Column(Integer, nullable=True)
+    batch_id = Column(String(40), nullable=True, index=True)
+    idempotency_key = Column(String(64), nullable=False, unique=True)
+    project_name = Column(String(255), nullable=True)            # kept for history
+    file_path = Column(String(1024), nullable=True)
+    title = Column(String(200), nullable=False)
+    description = Column(Text, nullable=True)
+    tags = Column(JSON, nullable=True)
+    category_id = Column(String(10), nullable=False, default="22")
+    privacy = Column(String(10), nullable=False, default="private")    # public | unlisted | private
+    made_for_kids = Column(Boolean, nullable=False, default=False)
+    thumbnail_file = Column(String(1024), nullable=True)
+    status = Column(String(20), nullable=False, default="pending")     # pending/uploading/completed/failed/cancelled
+    progress = Column(Integer, nullable=False, default=0)
+    bytes_sent = Column(Integer, nullable=False, default=0)
+    bytes_total = Column(Integer, nullable=True)
+    upload_session_enc = Column(Text, nullable=True)
+    session_started_at = Column(DateTime(timezone=True), nullable=True)
+    video_id = Column(String(32), nullable=True)
+    privacy_result = Column(String(10), nullable=True)                 # what YouTube actually set
+    upload_status = Column(String(30), nullable=True)                  # YouTube's status.uploadStatus
+    thumbnail_status = Column(String(20), nullable=False, default="none")   # none/pending/uploaded/failed
+    thumbnail_message = Column(Text, nullable=True)
+    error_code = Column(String(60), nullable=True)
+    message = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+
+class YouTubeQuota(Base):
+    """YouTube Data API use per Pacific-time day. Quota belongs to the
+    Google Cloud project, so this is server-wide (not user data)."""
+    __tablename__ = "youtube_quota"
+
+    day = Column(String(10), primary_key=True)                  # YYYY-MM-DD, America/Los_Angeles
+    units_used = Column(Integer, nullable=False, default=0)
+    uploads_used = Column(Integer, nullable=False, default=0)
+    units_exhausted = Column(Boolean, nullable=False, default=False)
+    uploads_exhausted = Column(Boolean, nullable=False, default=False)
+
+
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30},
@@ -475,6 +569,9 @@ def _criteria(uid):
         with_loader_criteria(AssistantTask, lambda c: c.owner_id == uid, include_aliases=True),
         with_loader_criteria(UrlImport, lambda c: c.owner_id == uid, include_aliases=True),
         with_loader_criteria(ZipJob, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(YouTubeConnection, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(YouTubeOAuthState, lambda c: c.owner_id == uid, include_aliases=True),
+        with_loader_criteria(YouTubePublication, lambda c: c.owner_id == uid, include_aliases=True),
     ]
 
 
@@ -487,7 +584,8 @@ def _owner_filter(state):
         state.statement = state.statement.options(*_criteria(uid))
 
 
-_OWNED = ("Project", "AssistantSession", "AssistantTask", "UrlImport", "ZipJob")
+_OWNED = ("Project", "AssistantSession", "AssistantTask", "UrlImport", "ZipJob",
+          "YouTubeConnection", "YouTubeOAuthState", "YouTubePublication")
 
 
 @event.listens_for(Session, "before_flush")

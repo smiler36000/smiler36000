@@ -34,7 +34,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BACKEND = HERE.parent
-DATA = BACKEND.parents[1] / "ClipPilotData"
+DATA = Path(os.environ.get("CLIPPILOT_E2E_DATA") or BACKEND.parents[1] / "ClipPilotData")   # set when running from a git worktree
 ROOT = DATA / "temp" / "isolation_test"
 DB = ROOT / "test.db"
 STORAGE = ROOT / "storage"
@@ -204,6 +204,24 @@ def run():
                       status="failed")
     db.add_all([ex, pkg, seg, imp]); db.commit()
     export_id, pkg_id, seg_id, import_id = ex.id, pkg.id, seg.id, imp.id
+    # YouTube publishing: a connected channel (fake encrypted tokens), a finished
+    # publication with a thumbnail, and an OAuth state - all alice's
+    yt_conn = D.YouTubeConnection(owner_id=alice_uid, channel_id="UC_alice_secret", channel_title=f"{MARK} channel",
+                                  refresh_token_enc="v1:not-a-real-token", status="active")
+    db.add(yt_conn); db.commit()
+    thumb_dir = STORAGE / "youtube" / "pub_x"
+    thumb_dir.mkdir(parents=True)
+    yt_thumb = thumb_dir / "thumbnail.jpg"
+    yt_thumb.write_bytes(bytes([0xFF, 0xD8, 0xFF]) + MARK.encode())
+    yt_pub = D.YouTubePublication(owner_id=alice_uid, connection_id=yt_conn.id, channel_id="UC_alice_secret",
+                                  clip_id=clip_id, project_id=pid, export_id=export_id, batch_id="alicebatch",
+                                  idempotency_key="k" * 64, title=f"{MARK} upload", privacy="private",
+                                  status="failed", message=f"{MARK} failed", thumbnail_file=str(yt_thumb),
+                                  file_path=str(ex_file))
+    yt_state = D.YouTubeOAuthState(owner_id=alice_uid, state_hash="s" * 64,
+                                   expires_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc) + __import__("datetime").timedelta(minutes=10))
+    db.add_all([yt_pub, yt_state]); db.commit()
+    yt_pub_id = yt_pub.id
 
     st, s = alice.json("POST", "/api/assistant/sessions", {"project_id": pid})
     check(st == 200, f"alice opens an assistant session ({st})")
@@ -229,7 +247,9 @@ def run():
     for path in (f"/api/projects/{pid}", f"/api/clips/{clip_id}", f"/api/media/videos/{vid_id}",
                  f"/api/exports/{export_id}/download", f"/api/studio/packages/{pkg_id}", f"/api/assistant/sessions/{sid}",
                  f"/api/gallery/tasks/{task_id}", f"/api/sources/url/imports/{import_id}", f"/api/brand/{kit_id}",
-                 f"/api/media/sections/{seg_id}", f"/api/gallery/zip-jobs/{zip_id}/download"):
+                 f"/api/media/sections/{seg_id}", f"/api/gallery/zip-jobs/{zip_id}/download",
+                 f"/api/youtube/publications/{yt_pub_id}", f"/api/youtube/publications/{yt_pub_id}/thumbnail",
+                 f"/api/youtube/clips/{clip_id}/draft"):
         st, _ = alice.req("GET" if not path.startswith("/api/brand/") else "PUT", path,
                           body={} if path.startswith("/api/brand/") else None)
         check(200 <= st < 300, f"alice can open her own {path} ({st})")
@@ -244,7 +264,7 @@ def run():
     ids = {"project_id": pid, "clip_id": clip_id, "export_id": export_id, "video_id": vid_id, "job_id": job_id,
            "segment_id": seg_id, "import_id": import_id, "kit_id": kit_id, "package_id": pkg_id, "sid": sid,
            "task_id": task_id, "user_id": alice_uid, "invite_id": 1, "fmt": "srt", "slot": "logo",
-           "name": "metadata.txt", "upload_id": "abc", "n": 1, "zip_id": zip_id}
+           "name": "metadata.txt", "upload_id": "abc", "n": 1, "zip_id": zip_id, "publication_id": yt_pub_id}
     swept, odd = 0, []
     for path, methods in routes():
         if "{" not in path or "full_path" in path:
@@ -279,6 +299,11 @@ def run():
         ("POST", "/api/assistant/sessions", {"project_id": pid}),
         ("GET", f"/api/assistant/sessions?project_id={pid}", None),
         ("POST", "/api/exports/batch", {"project_id": pid, "clip_ids": [clip_id]}),
+        ("POST", "/api/youtube/publish", {"clip_ids": [clip_id], "confirm": True}),
+        ("GET", "/api/youtube/publications?batch_id=alicebatch", None),
+        ("GET", "/api/youtube/status", None),
+        ("GET", "/api/youtube/library", None),
+        ("POST", "/api/youtube/disconnect", None),
     ]
     for method, path, body in tests:
         st, b = bob.req(method, path, body=body)
@@ -310,6 +335,12 @@ def run():
                       "(select count(*) from clip_revisions)", (clip_id, export_id, sid)).fetchone()
     check(after[1:] == snapshot[1:] and after[0] >= snapshot[0], f"alice's data unchanged {snapshot} -> {after}")
     check(ex_file.is_file() and (pkg_dir / "metadata.txt").is_file(), "alice's export and package files still there")
+    st, b = bob.req("GET", f"/api/youtube/oauth/callback?state=anything&code=x")
+    check(st in (302, 303, 307) or MARK.encode() not in b, "bob's OAuth callback with a made-up state connects nothing")
+    yt_after = c.execute("select status, refresh_token_enc, (select status from youtube_publications where id=?) "
+                         "from youtube_connections where id=?", (yt_pub_id, yt_conn.id)).fetchone()
+    check(yt_after == ("active", "v1:not-a-real-token", "failed"), f"alice's YouTube connection and history unchanged {yt_after}")
+    check(yt_thumb.is_file(), "alice's YouTube thumbnail still there")
     st, _ = alice.req("GET", f"/api/brand/{kit_id}/logo.png")
     st2, kits = alice.json("GET", "/api/brand")
     check(any(k["id"] == kit_id for k in kits["kits"]), "alice's brand kit still there")
@@ -320,7 +351,8 @@ def run():
     unauth_ok = []
     for path, methods in routes():
         if not path.startswith("/api/") or path in ("/api/health", "/api/auth/status", "/api/auth/login",
-                                                     "/api/auth/register", "/api/auth/logout"):
+                                                     "/api/auth/register", "/api/auth/logout",
+                                                     "/api/youtube/oauth/callback"):
             continue
         url = re.sub(r"{(\w+)(:\w+)?}", lambda m: str(ids.get(m.group(1), 1)), path)
         for method in methods:
