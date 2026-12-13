@@ -52,31 +52,65 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
     api.storage().then((s) => setFreeBytes(s.drive.free_bytes)).catch(() => undefined)
   }, [])
 
-  // Validate after a short pause. yt-dlp only reads the public details here.
+  // The check reads the video's public details with yt-dlp (no media). It
+  // takes 15–30 s, so a newer link must never be overwritten by an older answer.
+  const checkSeq = useRef(0)
+  const checkTimer = useRef<number | null>(null)
+  const pasted = useRef(false)
+  const [slow, setSlow] = useState(false)
+  // "Get clips" pressed before the check finished: wait for it instead of failing
+  const [waitingForCheck, setWaitingForCheck] = useState(false)
+
+  const runCheck = async (value: string) => {
+    if (checkTimer.current != null) window.clearTimeout(checkTimer.current)
+    checkTimer.current = null
+    const seq = ++checkSeq.current
+    setChecking(true)
+    setSlow(false)
+    const slowTimer = window.setTimeout(() => seq === checkSeq.current && setSlow(true), 6000)
+    try {
+      const result = await api.validateYoutube(value, true)
+      if (seq !== checkSeq.current) return
+      setCheck(result)
+      if (!result.valid || !result.retrievable) {
+        setError(result.error || "That isn't a YouTube video link.")
+        setWaitingForCheck(false)
+      } else {
+        setError(null)
+      }
+    } catch (e) {
+      if (seq !== checkSeq.current) return
+      setError(errorMessage(e))
+      setWaitingForCheck(false)
+    } finally {
+      window.clearTimeout(slowTimer)
+      if (seq === checkSeq.current) {
+        setChecking(false)
+        setSlow(false)
+      }
+    }
+  }
+
+  // Validate after a short pause while typing; straight away after a paste.
   useEffect(() => {
+    checkSeq.current++            // drop any answer for the previous link
     setCheck(null)
     setError(null)
     setPermission(false)
+    setChecking(false)
+    setWaitingForCheck(false)
     const value = url.trim()
+    if (checkTimer.current != null) window.clearTimeout(checkTimer.current)
+    checkTimer.current = null
     if (!value) return
-    let cancelled = false
-    const timer = window.setTimeout(async () => {
-      setChecking(true)
-      try {
-        const result = await api.validateYoutube(value, true)
-        if (cancelled) return
-        setCheck(result)
-        if (!result.valid || !result.retrievable) setError(result.error || "That isn't a YouTube video link.")
-      } catch (e) {
-        if (!cancelled) setError(errorMessage(e))
-      } finally {
-        if (!cancelled) setChecking(false)
-      }
-    }, 500)
+    const delay = pasted.current ? 0 : 500
+    pasted.current = false
+    checkTimer.current = window.setTimeout(() => runCheck(value), delay)
     return () => {
-      cancelled = true
-      window.clearTimeout(timer)
+      if (checkTimer.current != null) window.clearTimeout(checkTimer.current)
+      checkTimer.current = null
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url])
 
   const video = check?.video
@@ -97,16 +131,29 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
       (j) => !["pending", "downloading", "checking"].includes(j.status),
       (e) => setError(errorMessage(e)),
       1500,
+      5,   // a download runs for minutes: ride out a brief network or restart blip
     )
   }
 
   const start = async () => {
     if (working) return
-    if (!url.trim()) return setError("Paste a YouTube video link first.")
-    if (checking) return
-    if (!check?.valid) return setError(check?.error || "Paste a single YouTube video link.")
+    const value = url.trim()
+    if (!value) return setError("Paste a YouTube video link first.")
+    if (!check) {
+      // Pressed straight after pasting: the check hasn't answered yet. Start it
+      // now if it's still waiting on the typing pause, and continue afterwards.
+      setError(null)
+      setWaitingForCheck(true)
+      if (!checking) runCheck(value)
+      return
+    }
+    if (!check.valid) return setError(check.error || "Paste a single YouTube video link.")
     if (!check.retrievable) return setError(check.error || "This video can't be retrieved.")
-    if (!permission) return setError("Tick the box to confirm you may use this video.")
+    if (!permission) {
+      setWaitingForCheck(true)
+      return setError(null)
+    }
+    setWaitingForCheck(false)
     setError(null)
     setStarting(true)
     try {
@@ -121,6 +168,13 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
       setStarting(false)
     }
   }
+
+  // "Get clips" was pressed early: go ahead once the video checks out and the
+  // permission box is ticked (the hint below says so).
+  useEffect(() => {
+    if (waitingForCheck && ready && permission && !working) start()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingForCheck, ready, permission])
 
   const cancel = async () => {
     if (!job) return
@@ -154,7 +208,11 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
         <Link2 className="w-4 h-4 text-slate-500 shrink-0" />
         <input
           value={url}
+          onPaste={() => {
+            pasted.current = true
+          }}
           onChange={(e) => {
+            stopPoll.current?.()
             setJob(null)
             setUrl(e.target.value)
           }}
@@ -165,7 +223,7 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
         />
         <button
           type="submit"
-          disabled={working || checking || !url.trim()}
+          disabled={working || !url.trim()}
           className="inline-flex items-center gap-1.5 h-10 px-5 rounded-full text-sm font-semibold bg-white text-slate-950 hover:bg-slate-200 disabled:opacity-40 transition-colors shrink-0"
         >
           {working || checking ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />} Get clips
@@ -192,7 +250,11 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
       <div className="mt-4 text-left space-y-3">
         {checking && (
           <p className="text-xs text-slate-500 flex items-center justify-center gap-2">
-            <Loader2 className="w-3.5 h-3.5 animate-spin" /> Checking the YouTube video…
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            {slow
+              ? "Still checking: YouTube can take up to 30 seconds to answer…"
+              : "Checking the YouTube video…"}
+            {waitingForCheck && " Retrieval continues once it's checked."}
           </p>
         )}
 
@@ -232,6 +294,11 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
             </span>
           </label>
         )}
+        {ready && !job && waitingForCheck && !permission && (
+          <p className="text-[12.5px] text-sky-300 px-1">
+            The video checks out. Tick the box above to confirm you may use it; retrieval starts as soon as you do.
+          </p>
+        )}
 
         {job && (
           <div className="surface p-4 space-y-3">
@@ -240,7 +307,9 @@ export const UrlImport = ({ initialUrl = "", compact = false }: { initialUrl?: s
                 <CheckCircle2 className="w-4 h-4" /> {job.message} Opening the Clip Finder…
               </p>
             ) : job.status === "failed" || job.status === "cancelled" ? (
-              <p className="text-sm text-slate-300">{job.status === "cancelled" ? "Retrieval cancelled." : "Retrieval failed."}</p>
+              <p className="text-sm text-slate-300">{job.status === "cancelled"
+                  ? "Retrieval cancelled. Press Get clips to start again."
+                  : "Retrieval failed. Nothing was kept; press Get clips to try again."}</p>
             ) : (
               <>
                 <ProgressBar

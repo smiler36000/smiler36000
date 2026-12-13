@@ -20,8 +20,11 @@ from app.services.retrieval.base import Inspection, RetrievalError  # noqa: F401
 
 
 def host_of(url: str) -> str:
+    raw = (url or "").strip()
+    if raw and "://" not in raw:
+        raw = "https://" + raw          # "youtube.com/watch?v=..." pasted without a scheme
     try:
-        return (urlsplit((url or "").strip()).hostname or "").lower().rstrip(".")
+        return (urlsplit(raw).hostname or "").lower().rstrip(".")
     except ValueError:
         return ""
 

@@ -22,6 +22,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
@@ -123,7 +124,7 @@ def friendly_error(message: str) -> str:
         return "This video is DRM-protected. ClipPilot doesn't circumvent DRM."
     if "not available in your country" in m or "geo" in m and "restrict" in m:
         return "YouTube says this video isn't available in your country. ClipPilot doesn't bypass region restrictions."
-    if "video unavailable" in m or "has been removed" in m or "no longer available" in m or "does not exist" in m:
+    if "video unavailable" in m or "video is unavailable" in m or "has been removed" in m or "no longer available" in m or "does not exist" in m:
         return "YouTube says this video is unavailable (removed, blocked or never existed)."
     if "premieres in" in m or "live event will begin" in m or "is_upcoming" in m:
         return "This video hasn't premiered yet. Try again once it's published."
@@ -143,12 +144,49 @@ def friendly_error(message: str) -> str:
 
 # --------------------------------------------------------------------------- inspection
 
-def inspect(url: str) -> dict:
+# A full yt-dlp extraction takes 15-30 s (several YouTube requests plus the
+# Deno challenge solver).  The link check in the UI and the import job's
+# full/audio-first decision both need the same summary moments apart, so a
+# successful summary is kept briefly instead of extracting twice.  Only the
+# summary (title, duration, size estimate, eligibility) is cached, never
+# stream URLs; failures are never cached.
+INSPECT_TTL = 10 * 60
+_inspect_cache: dict = {}
+_inspect_lock = threading.Lock()
+
+
+def _cached_summary(url: str) -> Optional[dict]:
+    with _inspect_lock:
+        hit = _inspect_cache.get(url)
+        if hit and time.monotonic() - hit[0] < INSPECT_TTL:
+            return dict(hit[1])
+        _inspect_cache.pop(url, None)
+    return None
+
+
+def _remember_summary(url: str, summary: dict) -> None:
+    with _inspect_lock:
+        if len(_inspect_cache) >= 100:
+            _inspect_cache.clear()
+        _inspect_cache[url] = (time.monotonic(), dict(summary))
+
+
+def inspect(url: str, use_cache: bool = True) -> dict:
     """Read the video's public details with yt-dlp (no media downloaded).
 
     Returns a summary including whether it can be retrieved and why not.
     Raises YouTubeRetrievalError with a user-facing message.
     """
+    if use_cache:
+        cached = _cached_summary(url)
+        if cached is not None:
+            return cached
+    summary = _inspect_uncached(url)
+    _remember_summary(url, summary)
+    return summary
+
+
+def _inspect_uncached(url: str) -> dict:
     status = retrieval_status()
     if not status["available"]:
         raise YouTubeRetrievalError(f"YouTube retrieval isn't set up: {status['reason']}")
@@ -351,12 +389,39 @@ def estimate_audio_size(info_formats: list, duration: float) -> Optional[int]:
     return min(small or [size(f) for f in auds] or [0]) or None
 
 
-def section_streams(url: str) -> dict:
-    """Fresh stream URLs (they expire after a few hours) for section fetches.
+# Stream links stay valid for hours; looking them up costs a full 15-30 s
+# extraction.  Clips of one video are fetched one after another (preview,
+# trim, export), so the links are reused for a while.  Any failed fetch
+# drops them (``forget_streams``) so a retry always starts from fresh links.
+STREAMS_TTL = 20 * 60
+_streams_cache: dict = {}
+
+
+def forget_streams(url: str) -> None:
+    with _inspect_lock:
+        _streams_cache.pop(url, None)
+
+
+def section_streams(url: str, use_cache: bool = True) -> dict:
+    """Stream URLs (they expire after a few hours) for section fetches.
 
     Returns {"video": {url, headers}, "audio": {url, headers} | None, "height"}.
     Only public, non-DRM HTTPS streams are used.
     """
+    if use_cache:
+        with _inspect_lock:
+            hit = _streams_cache.get(url)
+            if hit and time.monotonic() - hit[0] < STREAMS_TTL:
+                return hit[1]
+    streams = _section_streams_uncached(url)
+    with _inspect_lock:
+        if len(_streams_cache) >= 50:
+            _streams_cache.clear()
+        _streams_cache[url] = (time.monotonic(), streams)
+    return streams
+
+
+def _section_streams_uncached(url: str) -> dict:
     status = retrieval_status()
     if not status["available"]:
         raise YouTubeRetrievalError(f"YouTube retrieval isn't set up: {status['reason']}")
@@ -376,6 +441,47 @@ def section_streams(url: str) -> dict:
         raise YouTubeRetrievalError("YouTube didn't offer a seekable video stream for this video.")
     pack = lambda f: {"url": f["url"], "headers": f.get("http_headers") or info.get("http_headers") or {}}
     return {"video": pack(vid), "audio": pack(aud) if aud else None, "height": vid.get("height")}
+
+
+# YouTube's media servers send an open-ended HTTP request ("bytes=N-") at
+# roughly playback speed, while bounded requests ("bytes=N-M", what yt-dlp's
+# own downloader and YouTube's player use) come at full line speed.  FFmpeg
+# makes open-ended requests by default, so fetching a clip section deep in a
+# long video crawled for minutes and then failed.  ``-request_size`` (FFmpeg
+# 7.1+) splits every read into bounded requests; ``-rw_timeout`` turns a
+# stalled connection into an error instead of a hang.  Older FFmpeg builds
+# (e.g. Ubuntu's ffmpeg 6.x package) lack ``request_size``: probe once and
+# fall back to plain requests there (slower, but still correct).
+SECTION_REQUEST_BYTES = 4 * 1024 ** 2
+SECTION_RW_TIMEOUT_US = 30 * 1_000_000
+_http_caps: dict = {}
+
+
+def _ffmpeg_http_options() -> set:
+    from app.config import FFMPEG_EXE
+    key = str(FFMPEG_EXE)
+    if key not in _http_caps:
+        import subprocess
+        try:
+            out = subprocess.run([key, "-hide_banner", "-h", "protocol=http"], capture_output=True, text=True,
+                                 timeout=15, errors="replace",
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        except Exception:
+            out = ""
+        _http_caps[key] = {opt for opt in ("request_size", "reconnect_on_network_error") if f"-{opt} " in out}
+    return _http_caps[key]
+
+
+def _input_args() -> list:
+    """Per-input HTTP options for section fetches (only those FFmpeg knows)."""
+    caps = _ffmpeg_http_options()
+    args = ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5"]
+    if "reconnect_on_network_error" in caps:
+        args += ["-reconnect_on_network_error", "1"]
+    args += ["-rw_timeout", str(SECTION_RW_TIMEOUT_US)]       # generic URL option, in every FFmpeg build
+    if "request_size" in caps:
+        args += ["-request_size", str(SECTION_REQUEST_BYTES)]
+    return args
 
 
 def _header_args(headers: dict) -> list:
@@ -405,11 +511,9 @@ def fetch_section(streams: dict, start: float, end: float, out_path: str,
     tmp = str(TEMP_SEGMENTS_DIR / f"sect_{uuid.uuid4().hex}.mkv")
     dur = max(1.0, end - start)
     cmd = [str(FFMPEG_EXE), "-v", "error", "-nostdin", "-y",
-           "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-           *_header_args(streams["video"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["video"]["url"]]
+           *_input_args(), *_header_args(streams["video"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["video"]["url"]]
     if streams.get("audio"):
-        cmd += ["-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5",
-                *_header_args(streams["audio"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["audio"]["url"],
+        cmd += [*_input_args(), *_header_args(streams["audio"]["headers"]), "-ss", f"{start:.3f}", "-i", streams["audio"]["url"],
                 "-map", "0:v:0", "-map", "1:a:0"]
     else:
         cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
@@ -428,8 +532,9 @@ def fetch_section(streams: dict, start: float, end: float, out_path: str,
                     proc.communicate()
                     raise RetrievalCancelled()
         if proc.returncode != 0 or not os.path.exists(tmp):
-            raise YouTubeRetrievalError(friendly_error((err or b"").decode("utf-8", "replace")[-400:]
-                                                       or "FFmpeg could not fetch the section"))
+            detail = ffmpeg_error_text((err or b"").decode("utf-8", "replace"))
+            logger.warning(f"Section fetch {start:.1f}-{end:.1f}s failed (FFmpeg exit {proc.returncode}): {detail}")
+            raise YouTubeRetrievalError(section_error(detail))
         probe = subprocess.run([str(FFPROBE_EXE), "-v", "error", "-show_entries", "format=start_time,duration",
                                 "-of", "json", tmp], capture_output=True, text=True,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -471,6 +576,24 @@ def fetch_section(streams: dict, start: float, end: float, out_path: str,
                 os.remove(tmp)
             except OSError:
                 pass
+
+
+def ffmpeg_error_text(stderr: str) -> str:
+    """FFmpeg's complaint without the (long, signed) stream URLs it quotes."""
+    import re
+    text = re.sub(r"https?://\S+", "<stream>", stderr or "")
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return " | ".join(lines[-4:])[:400] or "FFmpeg stopped without saying why"
+
+
+def section_error(detail: str) -> str:
+    m = (detail or "").lower()
+    if "403" in m or "forbidden" in m:
+        return ("YouTube refused the clip-section request (HTTP 403). The stream links expire after a few hours; "
+                "try again, and a fresh link will be used.")
+    if "timed out" in m or "timeout" in m or "i/o error" in m or "connection" in m or "network" in m:
+        return "Network problem while fetching the clip section from YouTube. Check your connection and try again."
+    return friendly_error(detail)
 
 
 def cleanup(work_dir) -> None:

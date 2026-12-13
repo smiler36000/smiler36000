@@ -100,7 +100,11 @@ def fetch_ranges(db, video, ranges: List[Tuple[float, float]], on_progress: Call
             if on_progress:
                 on_progress(n, len(todo))
             path = str(out_dir / f"section_{int(a)}_{int(b)}_{uuid.uuid4().hex[:6]}.mp4")
-            r = yd.fetch_section(streams, a, b, path, is_cancelled)
+            try:
+                r = yd.fetch_section(streams, a, b, path, is_cancelled)
+            except yd.YouTubeRetrievalError:
+                yd.forget_streams(video.source_url)     # the next attempt looks up fresh links
+                raise
             db.add(VideoSegment(video_id=video.id, offset=r["offset"], start=r["start"], end=r["end"],
                                 path=r["path"], height=streams.get("height"), file_size=r["bytes"]))
             db.commit()
