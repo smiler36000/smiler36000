@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { createPortal } from "react-dom"
 import { Link, useSearchParams } from "react-router-dom"
 import {
   AlertCircle, AlertTriangle, CheckCircle2, ExternalLink, Film, ImageIcon, Loader2, Lock, Search, Send, Sparkles,
@@ -312,7 +313,8 @@ const ConfirmDialog = ({ clips, status, onCancel, onConfirm, busy }: { clips: Yt
   const [ok, setOk] = useState(false)
   const pub = clips.filter((c) => c.privacy === "public").length
   const overQuota = clips.length > status.quota.uploads_left
-  return (
+  // Portal: the page wrapper's fade-in leaves a transform, which breaks position: fixed inside it
+  return createPortal(
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true">
       <div className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-2xl bg-[#12131a] border border-white/[0.08] shadow-2xl">
         <div className="p-5 border-b border-white/[0.06]">
@@ -345,7 +347,8 @@ const ConfirmDialog = ({ clips, status, onCancel, onConfirm, busy }: { clips: Yt
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   )
 }
 
@@ -403,6 +406,11 @@ export const Publish = () => {
   const [sort, setSort] = useState<"newest" | "oldest">("newest")
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [editing, setEditing] = useState<number | null>(null)
+  const editorRef = useRef<HTMLDivElement>(null)
+  // Below 2xl the editor sits under the clip list: bring it into view when it opens
+  useEffect(() => {
+    if (editing != null && !window.matchMedia("(min-width: 96rem)").matches) editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }, [editing])
   const [confirming, setConfirming] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [batch, setBatch] = useState<string | null>(() => sessionStorage.getItem("yt-batch"))
@@ -526,10 +534,10 @@ export const Publish = () => {
                       const yt = ytLabel(c.youtube)
                       const pr = PROCESSING_LABEL[c.processing.status]
                       return (
-                        <div key={c.id} className={cx("py-3 flex items-center gap-3", editing === c.id && "bg-purple-500/[0.06] -mx-3 px-3 rounded-xl")}>
+                        <div key={c.id} className={cx("py-3 flex flex-wrap sm:flex-nowrap items-center gap-3", editing === c.id && "bg-purple-500/[0.06] -mx-3 px-3 rounded-xl")}>
                           <input type="checkbox" className="w-4 h-4 shrink-0" checked={selected.has(c.id) && can} disabled={!can} onChange={() => toggle(c.id)}
                             title={can ? "Select" : c.youtube?.status === "completed" ? "Already published to this channel" : c.processing.status !== "rendered" ? "Render (export) this clip first" : "Being published"} />
-                          <img src={c.thumbnail.url || c.frame_url} alt="" loading="lazy" className="w-28 aspect-video object-cover rounded-lg bg-black/40 ring-1 ring-white/[0.06] shrink-0" />
+                          <img src={c.thumbnail.url || c.frame_url} alt="" loading="lazy" className="w-24 sm:w-28 aspect-video object-cover rounded-lg bg-black/40 ring-1 ring-white/[0.06] shrink-0" />
                           <div className="flex-1 min-w-0">
                             <button className="text-sm text-slate-100 hover:text-purple-300 truncate max-w-full text-left" onClick={() => setEditing(c.id)}>{c.publish_title || c.title || `Clip ${c.id}`}</button>
                             <p className="text-xs text-slate-500 truncate">{c.project_name} · {formatTime(c.duration)} · {when(c.created_at)}</p>
@@ -542,7 +550,7 @@ export const Publish = () => {
                               {c.youtube?.thumbnail_status === "failed" && <Badge variant="warning">YT thumbnail failed</Badge>}
                             </div>
                           </div>
-                          <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                          <div className="flex gap-2 shrink-0 w-full sm:w-auto justify-end">
                             {c.youtube?.video_url && <a href={c.youtube.video_url} target="_blank" rel="noreferrer"><Button size="sm" variant="outline" rightIcon={<ExternalLink className="w-3.5 h-3.5" />}>YouTube</Button></a>}
                             {c.processing.status !== "rendered" && <Link to={`/clip-editor?project=${c.project_id}&clip=${c.id}`}><Button size="sm" variant="ghost">Render</Button></Link>}
                             <Button size="sm" variant="secondary" onClick={() => setEditing(c.id)}>Edit details</Button>
@@ -555,7 +563,7 @@ export const Publish = () => {
               </Card>
             </div>
             {editing != null && (
-              <div className="2xl:col-span-2">
+              <div ref={editorRef} className="2xl:col-span-2 scroll-mt-20">
                 <div className="2xl:sticky 2xl:top-6">
                   <ClipEditorPanel clipId={editing} status={status} onClose={() => setEditing(null)} onSaved={refresh} />
                 </div>
@@ -563,6 +571,7 @@ export const Publish = () => {
             )}
           </div>
 
+          {createPortal(
           <div className="fixed bottom-0 left-0 right-0 lg:left-[248px] z-40 border-t border-white/[0.06] bg-[#0b0c11]/90 backdrop-blur px-6 py-3 flex items-center gap-3">
             <span className="text-sm text-slate-300">{chosen.length} selected</span>
             {!canPublish && <span className="text-xs text-slate-500">{status.configured ? "Connect a YouTube channel to publish." : "Set up a Google OAuth client to publish (YOUTUBE_STUDIO.md)."}</span>}
@@ -570,7 +579,7 @@ export const Publish = () => {
               disabled={!canPublish || chosen.length === 0} onClick={() => setConfirming(true)}>
               Review & publish {chosen.length || ""}
             </Button>
-          </div>
+          </div>, document.body)}
           {confirming && <ConfirmDialog clips={chosen} status={status} busy={publishing} onCancel={() => setConfirming(false)} onConfirm={doPublish} />}
         </>
       )}
