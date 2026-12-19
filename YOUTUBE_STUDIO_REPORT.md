@@ -1,6 +1,6 @@
 # YouTube Publishing Studio: report (2026-12-13)
 
-Branch `claude/youtube-publishing-studio-f21563`. **Nothing is committed, merged, pushed or deployed.** No real YouTube upload has been made (that needs the owner's Google credentials).
+Branch `claude/youtube-publishing-studio-f21563`. **Nothing is merged, pushed or deployed.** No real YouTube upload has been made (that needs the owner's Google credentials).
 
 ## Files
 
@@ -29,12 +29,17 @@ Not touched: `deploy/*`, the Linux install scripts, the WSL distro.
 
 | What | Result | Real or simulated |
 |---|---|---|
-| Full backend suite (`unittest discover -p "test_*.py"`) | 292 tests OK | includes the 45 YouTube tests, which use a **simulated** Google |
+| Full backend suite (`unittest discover -p "test_*.py"`) | 293 tests OK (rerun 2026-12-15 with `cryptography` installed) | includes the 45 YouTube tests, which use a **simulated** Google |
 | `tests/test_youtube_publish.py` with `cryptography` installed | 45 OK, AES-GCM test included | simulated |
-| `tests/e2e_isolation.py` | ALL PASSED (68 checks; bob tried 93 route+method combinations with alice's ids, YouTube routes included) | real server in server mode; no Google calls |
+| `tests/e2e_isolation.py` | ALL PASSED (rerun 2026-12-15; 68 checks; bob tried 93 route+method combinations with alice's ids, YouTube routes included) | real server in server mode; no Google calls |
 | `tsc --noEmit` | clean | real |
 | `npm run build` | built (only the existing chunk-size warning) | real |
 | Desktop mode (port 8011, throw-away DB) | `/publish` and `/youtube-history` served, status/library/publications 200, connect → 409 setup message, publish without confirm → 400, callback with unknown state → 303 back to `/publish` with an error | real server, no Google client set up |
+| Browser check of `/publish` and `/youtube-history`, desktop and phone width (2026-12-15) | selection, editor, transcript suggestions, thumbnail generation, saving, confirmation dialog and history display work; final Upload button not pressed | real app, throw-away DB with simulated clips, channel and history |
+
+The browser check found and fixed four layout bugs: the publish bar was off-screen (the page's fade-in animation breaks `position: fixed`; the bar and the dialog now use a portal), "Edit details" opened the editor out of sight below the list, and clip rows on both pages were squashed at phone width.
+
+Unexplained: `/youtube-history` returned one 500 on 2026-12-10, shortly before that session crashed. The server log is gone. 300 repeated requests on 2026-12-15 all returned 200.
 
 ## Google setup still required (see YOUTUBE_STUDIO.md)
 

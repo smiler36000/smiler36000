@@ -68,8 +68,8 @@ export const PublishHistory = () => {
               const th = THUMB[p.thumbnail_status] || THUMB.none
               const downgraded = p.privacy_result && p.privacy_result !== p.privacy
               return (
-                <div key={p.id} className="py-4 flex gap-4">
-                  <img src={p.thumbnail_url || p.frame_url || ""} alt="" loading="lazy" className="w-36 aspect-video object-cover rounded-lg bg-black/40 ring-1 ring-white/[0.06] shrink-0" />
+                <div key={p.id} className="py-4 flex flex-wrap sm:flex-nowrap items-start gap-3 sm:gap-4">
+                  <img src={p.thumbnail_url || p.frame_url || ""} alt="" loading="lazy" className="w-24 sm:w-36 aspect-video object-cover rounded-lg bg-black/40 ring-1 ring-white/[0.06] shrink-0" />
                   <div className="flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm text-slate-100 truncate max-w-full">{p.title}</p>
@@ -91,7 +91,7 @@ export const PublishHistory = () => {
                     {p.thumbnail_status === "failed" && p.thumbnail_message && <p className="text-xs text-amber-300 mt-1">Thumbnail: {p.thumbnail_message}</p>}
                     {p.video_url && <p className="text-xs mt-1"><a className="text-purple-300 hover:text-purple-200 break-all" href={p.video_url} target="_blank" rel="noreferrer">{p.video_url}</a></p>}
                   </div>
-                  <div className="flex flex-col gap-2 shrink-0">
+                  <div className="flex flex-row flex-wrap sm:flex-col sm:flex-nowrap gap-2 shrink-0 w-full sm:w-auto justify-end">
                     {p.video_url && <a href={p.video_url} target="_blank" rel="noreferrer"><Button size="sm" variant="outline" rightIcon={<ExternalLink className="w-3.5 h-3.5" />}>Open on YouTube</Button></a>}
                     {p.studio_url && <a href={p.studio_url} target="_blank" rel="noreferrer"><Button size="sm" variant="ghost">YouTube Studio</Button></a>}
                     {p.can_retry && <Button size="sm" variant="secondary" onClick={() => act(() => youtubeApi.retry(p.id))}>Retry</Button>}
